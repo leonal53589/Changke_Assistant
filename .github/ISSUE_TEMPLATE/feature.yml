@@ -1,5 +1,5 @@
 name: 功能建议
-description: 用一个不含个人资料的场景说明改进后能节省哪一步。
+description: 用学生本人的学习场景说明改进后能节省哪一步。请勿填写个人资料。
 title: "[建议] "
 body:
   - type: textarea

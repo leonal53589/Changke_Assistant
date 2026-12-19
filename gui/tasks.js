@@ -4,18 +4,17 @@ const homework = (() => {
   const statuses = {
     pending: ["待同步", ""],
     ready: ["待生成", "running"],
-    review: ["待验收", "review"],
+    generated: ["已生成", "generated"],
     blocked: ["待补充", "blocked"],
     error: ["处理失败", "error"],
     submitting: ["提交中", "running"],
     submitted: ["已提交", "complete"],
-    simulated: ["已验收", "complete"],
     uncertain: ["待核实", "error"],
     inactive: ["已移出", ""],
   };
   const filters = {
     active: task => !filters.archive(task),
-    review: task => task.status === "review",
+    generated: task => task.status === "generated",
     attention: task => filters.active(task) && (!!task.last_error || ["blocked", "error", "uncertain"].includes(task.status)),
     archive: task => ["submitted", "inactive"].includes(task.status),
   };
@@ -150,11 +149,12 @@ const homework = (() => {
       const searching = course || query;
       const blank = !board.tasks.length && !board.last_sync;
       const title = searching ? "没有匹配的作业" : blank ? board.busy ? "正在同步作业…" : "等待同步" :
-        { active: "暂无待办作业", review: "暂无待验收作业", attention: "暂无异常作业", archive: "暂无归档记录" }[filter];
+        { active: "暂无待办作业", generated: "还没有生成作业", attention: "暂无异常作业", archive: "暂无归档记录" }[filter];
       list.append(text("div", title, "empty-state"));
       byId("taskEmpty").querySelector("h2").textContent = title;
       byId("taskEmpty").querySelector("p").textContent = searching ? "请更换课程或搜索词。" :
         filter === "archive" ? "已提交或已移出待办的作业会保留在这里。" :
+        filter === "generated" ? "从「待办」中选择一份作业，生成的文件可以在这里找到。" :
         filter !== "active" ? "切换到「待办」查看其他作业。" :
         board.busy ? "同步完成后将在这里显示作业要求和资料。" : "点击「立即同步」从荔园畅课获取最新待办。";
     }
@@ -237,14 +237,12 @@ const homework = (() => {
     byId("platformBar").hidden = task.kind !== "homework";
     byId("platformStatus").textContent = "畅课 · " + (platform[task.platform_status] || "未核对");
     byId("platformStatus").title = task.platform_checked_at ? "核对时间 " + formatDate(task.platform_checked_at) : "";
-    byId("historyOpen").hidden = !task.history?.length || task.can_generate === false || !["review","simulated","blocked"].includes(task.status);
+    byId("historyOpen").hidden = !task.history?.length || task.can_generate === false || !["generated","blocked"].includes(task.status);
     byId("lastFailure").textContent = task.last_error || "";
     byId("lastFailure").hidden = !task.last_error || task.message === task.last_error;
     const message = byId("taskMessage");
-    const routine = ["资料已同步，等待 AI 生成。", "资料已同步，等待生成。", "请检查报告与交付文件，确认满足作业要求。"];
-    message.textContent = task.status === "simulated" ? "文件已校验，验收结果已保存，尚未上传。" :
-      task.status === "review" && task.message?.startsWith("上次仅为") ? "请重新验收，确认后将正式提交。" :
-      routine.includes(task.message) ? "" : task.message || "";
+    const routine = ["资料已同步，等待 AI 生成。", "资料已同步，等待生成。", "作业文件已生成，可查看或继续修改。"];
+    message.textContent = routine.includes(task.message) ? "" : task.message || "";
     message.hidden = !message.textContent;
     message.className = "task-notice " + (statuses[task.status]?.[1] || "");
     byId("taskRequirements").textContent = task.description || "平台未提供文字说明，请查阅作业附件。";
@@ -255,18 +253,18 @@ const homework = (() => {
       formatDate(task.updated_at)].filter(Boolean).join("  ·  ");
     version.title = task.version || "";
     byId("taskChecks").hidden = !task.checks.length;
-    byId("taskChecks").querySelector("summary").textContent = "检查意见（" + task.checks.length + "）";
+    byId("taskChecks").querySelector("summary").textContent = "生成提示（" + task.checks.length + "）";
     byId("taskChecks").querySelector("ul").replaceChildren(...task.checks.map(c => text("li", c)));
     byId("taskFolder").hidden = !task.folder;
     byId("taskFolder").title = task.folder || "";
     byId("taskSections").querySelector("span").textContent = task.files.length + task.materials.length;
     showFiles("taskInputs", task.materials, "没有已下载的作业附件");
-    showFiles("taskOutputs", task.files, "尚未生成交付文件");
+    showFiles("taskOutputs", task.files, "尚未生成作业文件");
     if (changed) {
       byId("generationNotice").open = false;
       showSection(task.preview || task.checks.length ? "report" :
         !task.description && task.materials.length ? "files" : "requirements");
-      byId("taskChecks").open = task.status !== "review" || task.checks.length <= 3;
+      byId("taskChecks").open = task.status !== "generated";
       editing = false;
       byId("confirmTranscript").checked = false;
       byId("taskFeedback").value = drafts.get(task.id) || "";
@@ -353,7 +351,7 @@ const homework = (() => {
     byId("engineOpen").disabled = !loaded;
     byId("engineStatus").parentElement.classList.toggle("off", !ready);
     byId("engineStatus").parentElement.classList.toggle("muted", active === "off");
-    byId("engineStatus").textContent = active === "off" ? "停用 AI，保留原有报告和验收记录。" :
+    byId("engineStatus").textContent = active === "off" ? "仅同步课程和待办，已有作业文件与历史版本会保留。" :
       board[active + "_status"] || (ready ? board[active + "_model"] || "已连接" : "未连接");
     if (ready && active !== "off") {
       byId("engineStatus").textContent += board.test_result ? " · 测试已通过" : " · 未在线验证";
@@ -442,6 +440,12 @@ const homework = (() => {
     byId("cancelRun").disabled = sending || !loaded;
   }
 
+  function canSubmit(task) {
+    return task?.kind === "homework" && task.status === "generated" && task.can_generate !== false &&
+      !!task.version && !!task.files.length && !task.sync_error && !task.plan?.overdue &&
+      !["draft","submitted","unverified"].includes(task.platform_status);
+  }
+
   function renderControls() {
     const disabled = !loaded || sending || board.busy;
     renderEngine(disabled);
@@ -460,45 +464,46 @@ const homework = (() => {
     byId("taskSync").classList.toggle("btn-secondary", batch);
     byId("taskSync").querySelector("span").textContent = board.auto_generate && board.ai_ready ? "同步并生成" : "立即同步";
     if (!selected) return;
-    const review = selected.status === "review";
+    const generated = selected.status === "generated";
     const editable = selected.kind === "homework" && selected.can_generate !== false &&
-      ["ready", "blocked", "error", "review", "simulated"].includes(selected.status);
+      ["ready", "blocked", "error", "generated"].includes(selected.status);
     const generate = editable && board.ai_ready;
     if (!generate) editing = false;
     byId("taskActions").hidden = !editable;
     byId("taskFeedback").hidden = !editing || !generate;
     byId("taskEdit").hidden = !generate;
-    byId("taskEdit").textContent = editing ? "取消" : review ? "反馈修改" : "补充说明";
-    byId("taskGenerate").hidden = !generate || (review && !editing);
+    byId("taskEdit").textContent = editing ? "取消" : generated ? "继续修改" : "补充说明";
+    byId("taskGenerate").hidden = !generate || (generated && !editing);
     const notice = byId("generationNotice");
     notice.hidden = byId("taskGenerate").hidden;
     const names = selected.materials.map(v=>v.split(/[\\/]/).pop());
     notice.querySelector("summary").textContent = engines[currentEngine()] + " 将接收本题资料，可能产生费用 · 查看范围";
     notice.querySelector("p").textContent = [selected.course + " · " + selected.title,engineSummary(),
-      "发送作业要求、相关课件节选、反馈、配置的署名及本题附件内容。",
+      "发送作业要求、相关课件节选、补充要求、配置的署名及本题附件内容。",
       names.length ? "作业附件：" + names.join("、") : "本题无附件。",
       selected.plan?.tags?.length ? "需核实：" + selected.plan.tags.join("、") : "",
       names.some(n => /\.doc$/i.test(n)) ? "旧版 Word 文档可能无法保留原排版，请核对模板。" : ""].filter(Boolean).join("\n");
     const engineLabel = modelEngines.includes(board.engine) ? "用 " + engines[board.engine].split(" ")[0] + " 生成" : "生成作业";
     byId("taskGenerate").textContent = running(selected) ? "正在生成…" : selected.status === "ready" ? engineLabel : "重新生成";
-    byId("taskApprove").hidden = !review || editing;
-    byId("taskApprove").textContent = board.live ? "验收通过并提交" : "确认验收";
-    byId("taskApprove").classList.toggle("live", !!board.live);
+    const showFilesAction = generated && editable && !editing;
+    const direct = board.live === true && canSubmit(selected);
+    byId("taskSubmit").hidden = !showFilesAction || !direct;
+    byId("goSubmit").hidden = !showFilesAction || direct;
+    byId("platformOpen").hidden = !byId("goSubmit").hidden;
     for (const button of byId("taskActions").querySelectorAll("button")) button.disabled = disabled;
     const transcript = generate && needsText(selected);
     byId("transcriptRow").hidden = !editing || !transcript;
     byId("taskGenerate").disabled = disabled || preventStart ||
       (transcript && !(editing && byId("confirmTranscript").checked && byId("taskFeedback").value.trim()));
     byId("taskFeedback").disabled = sending;
-    byId("taskApprove").disabled = disabled || !selected.version || typeof board.live !== "boolean";
-    const hint = byId("reviewHint");
-    hint.classList.toggle("live", review && board.live && !editing);
-    hint.textContent = preventStart && (editing || !review) ? "请先保存或撤销 AI 设置更改。" :
-      transcript && (editing || !review) ? "含图片，请补充图中文字或切换引擎。" : editing ? "重新生成后需要重新验收。" :
-      review ? board.live ? "请核对交付文件。通过后将直接提交到畅课。" : "仅保存验收结果，不会上传" :
-      selected.status === "simulated" ? "验收结果已保存，尚未上传。" :
+    const hint = byId("actionHint");
+    hint.classList.toggle("live", showFilesAction && direct);
+    hint.textContent = preventStart && (editing || !generated) ? "请先保存或撤销 AI 设置更改。" :
+      transcript && (editing || !generated) ? "含图片或扫描件，请补充文字或切换引擎。" :
+      editing ? "新版本会单独保存。" :
+      generated ? direct ? "确认提交后会上传到畅课。" : selected.files.length + " 个文件已保存在本机。" :
       !board.ai_ready ? "请在 AI 设置中连接生成引擎。" :
-      "生成后请核对原件与实验结果。";
+      "生成后可预览、修改和查看文件。";
   }
 
   function renderBoard(data) {
@@ -617,7 +622,7 @@ const homework = (() => {
       .map(t=>({...t, requiresText:needsText(t)}));
     overview.batch(tasks,engineSummary(),items => action("prepare_selected",{id:items}));
   };
-  byId("platformOpen").onclick = async () => {
+  byId("goSubmit").onclick = byId("platformOpen").onclick = async () => {
     const id = Number(selected.course_id || selected.id.split("-")[0]);
     if (!await window.pywebview.api.open_course(id)) showToast("无法打开课程页，请刷新课程列表。");
   };
@@ -688,7 +693,19 @@ const homework = (() => {
   };
   byId("confirmTranscript").onchange = renderControls;
   byId("taskGenerate").onclick = () => action(needsText(selected) ? "generate_text" : "generate", selected, editing ? byId("taskFeedback").value.trim() : "");
-  byId("taskApprove").onclick = () => action("approve", selected);
+  byId("taskSubmit").onclick = () => {
+    const task = selected;
+    if (board.live !== true || !canSubmit(task) || editing || sending || board.busy) return;
+    overview.submitFiles(task, () => {
+      if (!loaded || sending || board.busy || board.live !== true || !canSubmit(selected) ||
+          task.id !== selected.id || task.version !== selected.version ||
+          JSON.stringify(task.files) !== JSON.stringify(selected.files)) {
+        showToast("作业状态已变化，请重新选择版本。");
+        return;
+      }
+      return action("submit", task);
+    });
+  };
 
   function welcome(title, message, login) {
     byId("taskBoard").hidden = true;
@@ -727,7 +744,7 @@ const homework = (() => {
       welcome("正在载入作业…", "正在读取本地记录和同步状态。", false);
       refresh();
     } else {
-      welcome("登录荔园畅课", error || "连接深圳大学账号，同步课程资料与作业待办，在工作台查看报告并逐份验收。", true);
+      welcome("登录荔园畅课", error || "连接深圳大学账号，查看截止时间、下载课程资料，生成和修改自己的作业。", true);
     }
   }
 

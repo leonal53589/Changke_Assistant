@@ -42,7 +42,7 @@
       </button>
       <button aria-pressed="true" aria-controls="tasks">
         <svg class="icon" viewBox="0 0 24 24"><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 3h6v4H9zM8 13l3 3 5-5"/></svg>
-        待办作业
+        我的作业
       </button>
       <button aria-pressed="false" aria-controls="downloads">
         <svg class="icon" viewBox="0 0 24 24"><path d="M3 5h7l2 2h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v7m-3-3 3 3 3-3"/></svg>
@@ -122,7 +122,7 @@
     <section id="taskBoard" hidden>
       <div class="page-heading">
         <div class="page-title">
-          <div class="row"><h1>作业工作台</h1><span id="taskMode" hidden>验收后提交</span></div>
+          <div class="row"><h1>我的作业</h1><span id="taskMode" hidden>已开启直接提交</span></div>
           <p id="taskProgress" role="status"></p>
         </div>
         <button id="modelInfo" aria-controls="modelHelp" aria-haspopup="dialog">
@@ -157,7 +157,7 @@
           </div>
           <div id="taskFilter" class="task-tabs">
             <button data-filter="active">待办<span></span></button>
-            <button data-filter="review">待验收<span></span></button>
+            <button data-filter="generated">已生成<span></span></button>
             <button data-filter="attention">需处理<span></span></button>
             <button data-filter="archive">归档<span></span></button>
           </div>
@@ -190,21 +190,21 @@
             <div id="taskContent" class="scroll">
               <div id="platformBar" class="row">
                 <span id="platformStatus"></span><button id="platformOpen" class="btn-sm">畅课原页 ↗</button>
-                <button id="checkReceipt" class="btn-sm">核对记录</button><button id="historyOpen" class="btn-sm" hidden>历史版本</button>
+                <button id="checkReceipt" class="btn-sm">查询提交记录</button><button id="historyOpen" class="btn-sm" hidden>历史版本</button>
               </div>
               <div id="lastFailure" class="task-notice" hidden></div>
               <div id="taskMessage" class="task-notice" hidden></div>
               <div id="taskReport">
                 <p id="taskVersion" hidden></p>
                 <details id="taskChecks">
-                  <summary>检查意见</summary>
+                  <summary>生成提示</summary>
                   <ul></ul>
                 </details>
                 <div class="task-text" id="taskPreview"></div>
               </div>
               <p id="taskRequirements" class="task-text"></p>
               <div id="taskFiles">
-                <h3>交付文件</h3>
+                <h3>我的作业文件</h3>
                 <ul id="taskOutputs"></ul>
                 <h3>作业附件</h3>
                 <ul id="taskInputs"></ul>
@@ -213,12 +213,13 @@
             <div id="taskActions">
               <details id="generationNotice" hidden><summary></summary><p></p></details>
               <label id="transcriptRow" hidden><input type="checkbox" id="confirmTranscript"> 已核对全部图片，并在下方补充图中要求</label>
-              <textarea id="taskFeedback" hidden rows="2" aria-label="修改意见" placeholder="填写修改意见或补充实测结果，再重新生成"></textarea>
+              <textarea id="taskFeedback" hidden rows="2" aria-label="补充要求" placeholder="描述你想修改的内容，或补充自己的实验结果"></textarea>
               <div class="task-buttons">
-                <p id="reviewHint"></p>
-                <button id="taskEdit" class="btn-secondary" aria-controls="taskFeedback">反馈修改</button>
+                <p id="actionHint"></p>
+                <button id="taskEdit" class="btn-secondary" aria-controls="taskFeedback">继续修改</button>
                 <button id="taskGenerate" class="btn-primary">重新生成</button>
-                <button id="taskApprove" class="btn-primary"></button>
+                <button id="goSubmit" class="btn-primary" hidden>去畅课提交 ↗</button>
+                <button id="taskSubmit" class="btn-primary" aria-haspopup="dialog" hidden>提交作业</button>
               </div>
             </div>
           </div>
@@ -359,7 +360,7 @@
       </label>
       <div class="engine-note">
         <p>仅生成实验报告时，自动启用「高分实验报告」Skill。</p>
-        <p>生成时会把作业资料和反馈发送给所选引擎，测试连接只发送一道固定小题。两者均消耗额度。</p>
+        <p>生成时会把作业资料和补充要求发送给所选引擎，测试连接只发送一道固定小题。两者均消耗额度。</p>
       </div>
     </div>
   </dialog>

@@ -12,7 +12,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 TAG = "v" + VERSION
 SOURCE_PREFIX = "ChangkeFetch_" + VERSION
 SOURCE = SOURCE_PREFIX + "_source.zip"

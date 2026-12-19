@@ -37,7 +37,7 @@ def readable_courseware(name: str, size: int) -> bool:
 
 
 class _Unavailable(Exception):
-    """Diagnostic safe to display in the review panel."""
+    """Diagnostic safe to display alongside the assignment."""
 
 
 def _pdf_worker(path: str, sender):

@@ -198,7 +198,7 @@ input::placeholder,textarea::placeholder { color:#818da0; }
 }
 .task-row time { display:flex; align-items:center; gap:4px; flex:none; }
 .task-row .icon { width:13px; height:13px; }
-.task-label.review { color:#4c46c2; background:#e4e3ff; }
+.task-label.generated { color:#4c46c2; background:#e4e3ff; }
 .task-label.running { color:#3463ae; background:#e4f0ff; }
 .task-label.complete { color:var(--ok); background:#dff7ef; }
 .task-label.blocked { background:#fff0d8; color:var(--warn); }
@@ -250,9 +250,9 @@ input::placeholder,textarea::placeholder { color:#818da0; }
 #taskFiles button { margin-left:auto; }
 #taskActions { flex:none; border-top:1px solid var(--rule); padding:15px var(--inset); }
 #taskFeedback { resize:vertical; max-height:16vh; margin-bottom:8px; display:block; }
-#reviewHint { color:var(--muted); font-size:12px; margin-right:auto; }
-#reviewHint.live { color:var(--red); font-weight:600; }
-#taskApprove.live { background:#b43542; }
+#actionHint { color:var(--muted); font-size:12px; margin-right:auto; }
+#actionHint.live { color:var(--red); font-weight:600; }
+#taskSubmit { background:#b43542; }
 
 /* Courses and downloads */
 .download-columns { grid-template-columns:minmax(0,1fr) minmax(348px,39%); }

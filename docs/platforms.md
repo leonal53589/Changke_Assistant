@@ -1,6 +1,6 @@
 # Windows 与 Linux 桌面版
 
-本项目是非官方社区工具。桌面程序默认只保存本机验收记录。安装器、桌面快捷方式和以下命令均不启用正式提交。升级前请先退出旧版，保留原课程目录和清单。旧记录缺少账号、版本或核对信息时，首次同步可能重新下载部分文件。
+本项目是面向学生的非官方社区工具。生成的作业文件保存在本机。通过安装器、桌面快捷方式或以下命令启动时，助手不会向畅课上传或提交作业。可用「去畅课提交 ↗」打开平台原页，自行提交。升级前请先退出旧版，保留原课程目录和清单。旧记录缺少账号、版本或核对信息时，首次同步可能重新下载部分文件。
 
 ## Windows 版
 
@@ -19,7 +19,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\pythonw.exe gui_app.py
 ```
 
-使用同一解释器运行 `.\.venv\Scripts\python.exe scripts\build_windows.py`。已激活虚拟环境时，也可以执行 `.\scripts\build_windows.bat`。构建目录为 `build\package-win-随机值\`。其中 `dist\ChangkeFetch\` 是可直接使用的便携版。若本机安装了 NSIS 3，脚本还会在构建目录中生成 SHA256SUMS 和 `ChangkeFetch_Setup_v1.4.0.exe`。安装器只写入当前用户的程序目录，卸载保留资料和会话文件。如需另用 Inno Setup，请在运行上述构建脚本后编译 scripts/installer.iss 并传入 `/DStage=构建目录绝对路径`。
+使用同一解释器运行 `.\.venv\Scripts\python.exe scripts\build_windows.py`。已激活虚拟环境时，也可以执行 `.\scripts\build_windows.bat`。构建目录为 `build\package-win-随机值\`。其中 `dist\ChangkeFetch\` 是可直接使用的便携版。若本机安装了 NSIS 3，脚本还会在构建目录中生成 SHA256SUMS 和 `ChangkeFetch_Setup_v1.4.1.exe`。安装器只写入当前用户的程序目录，卸载保留资料和会话文件。如需另用 Inno Setup，请在运行上述构建脚本后编译 scripts/installer.iss 并传入 `/DStage=构建目录绝对路径`。
 
 Windows PDF 读取优先使用 PATH 中的 `pdftotext.exe`。找不到时使用独立进程中的 pypdf，限制为 15 秒、1000 页和 4 MiB 文字输出。扫描件仍需自行核对图片。RAR 文字提取另需 `unrar.exe`。
 
@@ -38,7 +38,7 @@ python3 gui_app.py --check-runtime
 python3 gui_app.py
 ```
 
-执行 `bash scripts/build_deb.sh`，得到独立的 `build/package-linux-随机值/` 目录，内含 `dist/changke-fetch/`、准备打包的文件树、SHA256SUMS 和 `changke-fetch_1.4.0_架构.deb`。请在目标发行版和目标架构上构建，软件包要求系统 glibc 至少达到构建机的版本。PDF 提取使用 poppler-utils 的 `pdftotext`，RAR 提取另需 `unrar`。
+执行 `bash scripts/build_deb.sh`，得到独立的 `build/package-linux-随机值/` 目录，内含 `dist/changke-fetch/`、准备打包的文件树、SHA256SUMS 和 `changke-fetch_1.4.1_架构.deb`。请在目标发行版和目标架构上构建，软件包要求系统 glibc 至少达到构建机的版本。PDF 提取使用 poppler-utils 的 `pdftotext`，RAR 提取另需 `unrar`。
 
 ## 两个平台共用的设置
 

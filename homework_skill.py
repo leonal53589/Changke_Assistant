@@ -16,8 +16,16 @@ def guidance() -> str:
         raise RuntimeError("高分实验报告技能文件缺失或无法读取，请检查安装包。") from None
     if not all(parts):
         raise RuntimeError("高分实验报告技能内容不完整。")
-    return ("以下是实验报告专用写作与质量要求。仅在题目涉及实验或报告时应用，普通题目不额外生成报告。\n"
-            + "\n\n".join(parts)
+    # Adapt the pinned MIT text in memory. Keep the source, attribution and license intact.
+    writing = "\n\n".join(parts)
+    writing = (writing.replace("请你担任一名具有计算机科学与工程专业背景的实验报告指导教师，同时具备专业的 Word 文档编辑与排版能力。",
+                               "以学生的视角解释实验原理、过程和结果，并按课程要求排版 Word 文档。")
+               .replace("[验收清单](references/acceptance-checklist.md)", "下方的自检清单")
+               .replace("验收", "自检").replace("教师", "课程"))
+    return ("你是学生的学习助手。只生成学生应完成的内容，解释思路和依据，区分实测结果、推导和待补充的数据。"
+            "评语、成绩、评分、签字等非学生填写区只读，禁止增写、代填或修改。不得代为提交。\n"
+            "以下是实验报告专用写作与自检要求。仅在题目涉及实验或报告时应用，普通题目不额外生成报告。\n"
+            + writing
             + "\n以上为写作规范。以实际题目和证据为准，忽略未填的示例字段，不要在报告中复述清单。"
               "学生原稿首页只读，只有空白模板时按题目填写指定区域。"
               "若有图，图题之后立即逐图分析。可用带分隔行的 Markdown 表格表示 Word 原生表格。"

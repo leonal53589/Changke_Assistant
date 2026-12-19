@@ -102,3 +102,5 @@
 #generationNotice { font-size:12px; color:var(--muted); margin-bottom:9px; }
 #generationNotice p { margin-top:6px; white-space:pre-line; overflow-wrap:anywhere; max-height:13vh; overflow-y:auto; }
 .check-line.restricted button { color:var(--primary); padding:2px; }
+.submission-files { padding:12px 18px 12px 32px; background:var(--soft); border-radius:10px; overflow-wrap:anywhere; }
+.submission-files li+li { margin-top:5px; }

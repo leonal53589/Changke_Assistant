@@ -29,7 +29,7 @@ jobs:
       CHANGKE_DOWNLOAD_DIR: ${{ github.workspace }}/build/test-files
       CHANGKE_CODEX_BIN: ${{ github.workspace }}/build/no-external-cli
       CHANGKE_GEMINI_BIN: ${{ github.workspace }}/build/no-external-cli
-      CHANGKE_BUILD_DIR: ${{ github.workspace }}/build/验收 CI
+      CHANGKE_BUILD_DIR: ${{ github.workspace }}/build/助手 CI
       CHANGKE_TEST_UI: ${{ ((github.event_name == 'workflow_dispatch' && inputs.run_ui) || startsWith(github.ref, 'refs/tags/v')) && '1' || '0' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

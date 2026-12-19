@@ -13,12 +13,12 @@ from release import DESKTOP, ROOT, SOURCE, SOURCE_PREFIX, checksums, regular, st
 
 # Only synthetic UI fixtures reviewed for distribution. Replace a digest after review.
 SCREENSHOTS = {
-    "docs/images/board.png": "ff540848a70daeb470d0b808bb4cd9f8e6dfcd69dfe007136c0523dad417d308",
-    "docs/images/deepseek.png": "4d93dba14384bda36950561cb2e372260bc79abb893b664e0cda4880c706408c",
-    "docs/images/download.png": "2e60bad326ec906f34fb450659bfb0b0f39a68b325d3bd655913e7c9f5d51743",
-    "docs/images/files.png": "60faf6436a4f84277cf026c8da19983446622d9f34a8fc35d59573cc325ff1d4",
-    "docs/images/login.png": "2be44363a65e2ce61bbfa9e3b52162b7a99f561336beb9406afbd6c56a3058e1",
-    "docs/images/overview.png": "c54db8aece6a16c488b23dbc0123a3f50fad23b9480f525456c8bf56968e51b6",
+    "docs/images/board.png": "2683b8f4bb946fb9123c074e72c0af9ca45f7de970d3ca389de9becc0ce119d0",
+    "docs/images/deepseek.png": "7079260de2af80304c2513f501b1dbfd1da48d08b6e46aae724252e4c4898f73",
+    "docs/images/download.png": "670c8b316b9d27b15cc730491fffba4084154ddb75b955ed918a5442989c551e",
+    "docs/images/files.png": "6b2496b7a6cda6c7991920a2b926ac2091f3be6756e073dec5e477a2ec1a08a0",
+    "docs/images/login.png": "f712b5e97814b56c189c828e76639d6a377f66734dbf5251b92305fbe6dcc13b",
+    "docs/images/overview.png": "2d8fd7c3a1c3b1ec14b99851f3c5e66488ccb4c3af68717ee2e9f0225d968532",
 }
 
 FILES = (

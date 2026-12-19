@@ -19,7 +19,7 @@ from PIL import Image
 from config import BASE_URL, DOWNLOAD_CHUNK_SIZE, DOWNLOAD_TIMEOUT, REQUEST_TIMEOUT
 from downloader import check_download_content, sanitize_name
 from tronclass_client import (TronClassClient, course_uploads, download_allowed, explicitly_downloadable,
-                              homework_uploads, school_download_url)
+                              homework_uploads, school_download_url, student_view)
 
 CST = timezone(timedelta(hours=8))
 MEDIA = re.compile(r"(?:lms|media\d*)\.szu\.edu\.cn")
@@ -208,6 +208,7 @@ class HomeworkLMS:
 
     def __init__(self, session: requests.Session):
         self.session = session
+        self._account = None
 
     def get(self, path, **params):
         r = self.session.get(BASE_URL + path, params=params, allow_redirects=False, timeout=REQUEST_TIMEOUT)
@@ -218,27 +219,32 @@ class HomeworkLMS:
         return r.json()
 
     def account(self) -> int:
-        return number(self.get("/api/profile").get("id"))
+        self._account = number(self.get("/api/profile").get("id"))
+        return self._account
 
     def todos(self) -> list[Assignment]:
         result = {}
+        # Pagination describes the entire feed, including any staff-only rows.
+        seen = set()
         for page in range(1, 101):
             body = self.get("/api/todos", **({"page": page} if page > 1 else {}))
             if not isinstance(body, dict) or not isinstance(body.get("todo_list"), list):
                 raise ValueError("畅课待办结构异常，已保留上次同步记录。")
-            previous = len(result)
+            previous = len(seen)
             for t in body["todo_list"]:
-                restricted = ""
-                if t.get("is_student") is not True or t.get("is_locked") is not False:
-                    restricted = "该活动已锁定或无法确认学生身份。"
-                item = Assignment(number(t["course_id"]), number(t["id"]), t["course_name"],
+                cid, aid = number(t["course_id"]), number(t["id"])
+                seen.add((cid, aid))
+                if t.get("is_student") is not True:
+                    continue
+                restricted = "" if t.get("is_locked") is False else "活动未解锁，请到畅课查看。"
+                item = Assignment(cid, aid, t["course_name"],
                                   t["title"], t["type"], t.get("end_time") or "", restricted=restricted)
                 result[item.id] = item
             if page >= int(body.get("pages", 1)):
-                if int(body.get("total", len(result))) > len(result):
+                if int(body.get("total", len(seen))) > len(seen):
                     raise RuntimeError("待办未完整返回，已保留上次记录。")
                 return list(result.values())
-            if previous == len(result):
+            if previous == len(seen):
                 break
         raise RuntimeError("畅课待办分页异常，已保留上次记录。")
 
@@ -249,6 +255,8 @@ class HomeworkLMS:
         if (a.get("type") != todo.kind or number(a.get("id")) != todo.activity_id
                 or number(a.get("course_id")) != todo.course_id):
             raise ValueError("作业编号或课程不匹配，已停止处理。")
+        if not student_view(a):
+            raise PermissionError("该作业未以学生身份开放，请刷新待办。")
         data = a.get("data") or {}
         reason = ""
         if a.get("user_submit_count") != 0:
@@ -276,7 +284,7 @@ class HomeworkLMS:
         for page in range(1, 101):
             body = self.get(f"/api/course/{number(course_id)}/coursewares", page=page, page_size=50)
             for activity in body["activities"]:
-                if activity.get("type") in ("homework", "exam", "quiz", "test"):
+                if activity.get("type") in ("homework", "exam", "quiz", "test") or not student_view(activity):
                     continue
                 for item in course_uploads(activity):
                     file = Attachment.parse(item, activity)
@@ -372,7 +380,10 @@ class HomeworkLMS:
         raise RuntimeError("附件跳转次数超限。")
 
     def submissions(self, assignment: Assignment, account: int) -> list[dict]:
-        body = self.get(f"/api/activities/{assignment.activity_id}/students/{number(account)}/submission_list")
+        owner = self._account or self.account()
+        if number(account) != owner:
+            raise PermissionError("只能查询当前登录账号的提交记录。")
+        body = self.get(f"/api/activities/{number(assignment.activity_id)}/students/{owner}/submission_list")
         items = body.get("list") if isinstance(body, dict) else body
         if not isinstance(items, list):
             raise ValueError("无法确认个人提交记录。")

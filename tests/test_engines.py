@@ -65,7 +65,10 @@ class ProviderTests(unittest.TestCase):
                 self.assertEqual(body.get("reasoning_effort"),effort if effort in ("low","high","max") else None)
                 prompt = body["messages"][0]["content"]
                 self.assertIn("高分实验报告撰写与排版",prompt)
-                self.assertIn("# 实验报告验收清单",prompt)
+                self.assertIn("# 实验报告自检清单",prompt)
+                self.assertNotIn("验收", prompt)
+                self.assertNotIn("指导教师", prompt)
+                self.assertIn("非学生填写区只读", prompt)
                 self.assertIn("平均值 5",note)
 
     @patch("requests.Session.send")
@@ -139,7 +142,7 @@ class ProviderTests(unittest.TestCase):
         for selection in ({}, [], {ready["id"]: "expired"}):
             self.assertFalse(service.action("prepare_selected", selection)["success"])
         t=run("prepare_selected", {ready["id"]: ready["version"]})["tasks"][0]
-        self.assertEqual(t["status"],"review")
+        self.assertEqual(t["status"],"generated")
         self.assertIn("deepseek-v4-pro",t["model"])
         self.assertIn("high-score-lab-report",t["skill"])
         self.assertTrue(service.set_deepseek_key("")["success"])
@@ -153,7 +156,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(gemini.call_args.kwargs["effort"],"low")
         newer=run("generate",t["id"],t["version"])["tasks"][0]
         self.assertIn(gm,newer["model"])
-        self.assertEqual(newer["status"],"review")
+        self.assertEqual(newer["status"],"generated")
         self.assertNotEqual(newer["version"], t["version"])
         self.assertEqual(newer["course_id"], 2)
         self.assertEqual(newer["history"][0]["version"], t["version"])
@@ -203,7 +206,7 @@ class ProviderTests(unittest.TestCase):
         send.return_value = response()
         flow.run("sync", engine="deepseek")
         original = flow.read()["tasks"]["2-4"]
-        self.assertEqual(original["status"], "review")
+        self.assertEqual(original["status"], "generated")
         send.return_value = response(KEY, 401)
         with self.assertRaisesRegex(EngineUnavailable, "密钥无效"):
             flow.run("generate", "2-4", original["version"], "修改", engine="deepseek")

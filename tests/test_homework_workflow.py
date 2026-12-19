@@ -86,9 +86,9 @@ class WorkflowTest(unittest.TestCase):
     def act(self, action, feedback=""):
         self.flow.run(action, self.todo.id, self.task["version"], feedback)
 
-    def test_sync_then_review_dry_run_and_new_launch(self):
+    def test_sync_generates_without_platform_writes_even_after_relaunch(self):
         self.flow.run("sync")
-        self.assertEqual(self.task["status"], "review")
+        self.assertEqual(self.task["status"], "generated")
         self.assertIn("作业正文", self.prompt["context"])
         self.assertIn("相关讲义", self.prompt["context"])
         self.assertEqual(len(self.task["materials"]), 1)
@@ -96,14 +96,55 @@ class WorkflowTest(unittest.TestCase):
         self.flow.run("sync")
         self.assertEqual(self.task["version"], before)
         self.assertEqual(self.model.call_count, 1)
-        self.act("approve")
-        self.assertEqual(self.task["status"], "simulated")
+        self.lms.account.reset_mock()
+        with self.assertRaisesRegex(PermissionError, "未启用提交"):
+            self.act("submit")
         with self.assertRaises(ValueError):
             self.act("approve")
+        self.lms.account.assert_not_called()
+        self.assertNotIn("approved_at", self.task)
         self.flow = HomeworkWorkflow(self.lms, 12, self.root, live=True)
         self.flow.run("sync")
-        self.assertEqual(self.task["status"], "review")
-        self.assertNotEqual(before, self.task["version"])
+        with self.assertRaises(ValueError):
+            self.act("approve")
+        self.assertEqual(self.task["status"], "generated")
+        self.assertEqual(before, self.task["version"])
+        self.model.assert_called_once()
+        self.submission.assert_not_called()
+
+    def test_old_states_and_history_migrate_without_modifying_work_or_sending_it(self):
+        self.flow.run("sync")
+        first = self.task
+        self.answer["files"][0]["content"] = "# 第二稿"
+        self.act("generate", "补充对照")
+        recent = self.task
+        original = Path(recent["folder"]) / recent["files"][0]
+        body = original.read_bytes()
+        state = self.flow.read()
+        task = state["tasks"][self.todo.id]
+        for current, older in (("review", "simulated"), ("simulated", "review")):
+            with self.subTest(status=current):
+                task.update(status=current, approved_at="2026-12-01", message="已验收，请重新验收。", checks=["请重新验收。"])
+                task["history"][0].update(status=older, approved_at="2026-11-01", message="等待验收。")
+                self.flow.index.write_text(json.dumps(state), encoding="utf-8")
+                self.lms.reset_mock()
+                self.flow = HomeworkWorkflow(self.lms, 12, self.root, live=True)
+                migrated = self.task
+                self.assertEqual(self.lms.mock_calls, [])
+                for item in (migrated, *migrated["history"]):
+                    self.assertEqual(item["status"], "generated")
+                    self.assertNotIn("approved_at", item)
+                    self.assertNotIn("验收", item["message"])
+                    self.assertNotIn("验收", "".join(item.get("checks", [])))
+                self.flow.run("sync")
+                stored = json.loads(self.flow.index.read_text(encoding="utf-8"))["tasks"][self.todo.id]
+                self.assertEqual(stored, migrated)
+                self.assertEqual(original.read_bytes(), body)
+                self.assertEqual(self.task["version"], recent["version"])
+                self.act("restore", first["version"])
+                self.assertEqual(self.task["status"], "generated")
+                self.assertEqual(self.task["files"], first["files"])
+        self.assertEqual(self.model.call_count, 2)
         self.submission.assert_not_called()
 
     def test_read_only_sync_never_calls_model_or_delivery(self):
@@ -128,7 +169,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("中断", self.task["message"])
         self.act("generate")
         self.model.assert_called_once()
-        self.assertEqual(self.task["status"], "review")
+        self.assertEqual(self.task["status"], "generated")
         self.submission.assert_not_called()
 
     def test_only_readable_courseware_but_all_homework_files(self):
@@ -183,7 +224,7 @@ class WorkflowTest(unittest.TestCase):
             path = Path(task["folder"]) / task["materials"][0]
             path.write_bytes(edit)
             self.flow.run("sync")
-            self.assertEqual(self.task["status"], "review")
+            self.assertEqual(self.task["status"], "generated")
             self.assertEqual(self.task["files"], task["files"])
             self.assertEqual(path.read_bytes(), edit)
             recovered = Path(task["folder"]) / self.task["materials"][0]
@@ -192,12 +233,11 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(self.task["materials"], [str(recovered.relative_to(task["folder"]))])
         self.act("restore", prior["version"])
         self.assertEqual(self.task["files"], prior["files"])
-        self.act("approve")
-        self.assertEqual(self.task["status"], "simulated")
+        self.assertEqual(self.task["status"], "generated")
         self.assertEqual(self.model.call_count, 2)
         self.submission.assert_not_called()
 
-    def test_reject_rework_approve_exact_bytes_once(self):
+    def test_submit_current_version_exact_bytes_once(self):
         self.flow.live = True
         self.flow.run("sync")
         first = self.task
@@ -207,16 +247,16 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.prompt["feedback"], "请补充公式")
         self.assertNotEqual(first["version"], self.task["version"])
         with self.assertRaises(ValueError):
-            self.flow.run("approve", first["id"], first["version"])
+            self.flow.run("submit", first["id"], first["version"])
         self.submission.assert_not_called()
         verified = (Path(self.task["folder"]) / self.task["files"][0]).read_bytes()
-        self.act("approve")
+        self.act("submit")
         self.submission.return_value.submit.assert_called_once_with(self.todo, {"作业.docx": verified}, 12)
         self.assertEqual(self.task["status"], "submitted")
         self.assertEqual(self.task["receipt"], "123")
         self.flow.run("sync")
         with self.assertRaises(ValueError):
-            self.act("approve")
+            self.act("submit")
         self.assertEqual(self.submission.return_value.submit.call_count, 1)
 
     def test_cannot_submit_changed_file_or_material(self):
@@ -225,11 +265,11 @@ class WorkflowTest(unittest.TestCase):
         for group in ("files", "materials"):
             with self.subTest(group=group):
                 task = self.task
-                self.assertEqual(task["status"], "review")
+                self.assertEqual(task["status"], "generated")
                 p = Path(task["folder"]) / task[group][0]
                 body = p.read_bytes()
                 p.write_bytes(b"x" * len(body))
-                self.act("approve")
+                self.act("submit")
                 self.assertEqual(self.task["status"], "blocked")
                 p.write_bytes(body)
                 self.act("generate")
@@ -243,12 +283,12 @@ class WorkflowTest(unittest.TestCase):
         self.flow.run("sync")
         self.assertEqual(self.model.call_count, 1)
         with self.assertRaises(ValueError):
-            self.act("approve")
+            self.act("submit")
         self.answer["complete"] = True
         self.act("generate", "补充实测数据")
         self.lms.account.return_value = 13
         with self.assertRaises(PermissionError):
-            self.act("approve")
+            self.act("submit")
         self.submission.assert_not_called()
 
     def test_refresh_changed_requirements_and_archiving(self):
@@ -257,14 +297,14 @@ class WorkflowTest(unittest.TestCase):
         first = self.task
         self.lms.todos.return_value = [replace(self.todo, description="有新要求")]
         with self.assertRaises(ValueError):
-            self.act("approve")
+            self.act("submit")
         self.flow.run("sync")
         self.assertEqual(self.model.call_count, 2)
         self.assertNotEqual(first["version"], self.task["version"])
         self.lms.todos.side_effect = RuntimeError("连接失败")
         with self.assertRaises(RuntimeError):
             self.flow.run("sync")
-        self.assertEqual(self.task["status"], "review")
+        self.assertEqual(self.task["status"], "generated")
         self.lms.todos.side_effect = None
         self.lms.todos.return_value = []
         self.flow.run("sync")
@@ -275,7 +315,7 @@ class WorkflowTest(unittest.TestCase):
         self.flow.live = True
         self.flow.run("sync")
         self.lms.submissions.return_value = [{"is_draft": True}]
-        self.act("approve")
+        self.act("submit")
         self.assertEqual(self.task["status"], "blocked")
         self.submission.assert_not_called()
 
@@ -288,7 +328,7 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual(self.task["status"], "blocked")
                 self.assertTrue(self.task["preview"])
                 with self.assertRaises(ValueError):
-                    self.act("approve")
+                    self.act("submit")
         self.answer["files"][0]["name"] = "学号_姓名.docx"
         self.lms.todos.return_value = [self.todo]
         self.flow.run("sync")
@@ -299,13 +339,13 @@ class WorkflowTest(unittest.TestCase):
         self.flow.live = True
         self.flow.run("sync")
         self.submission.return_value.submit.side_effect = requests.Timeout("https://example.com/?token=secret")
-        self.act("approve")
+        self.act("submit")
         self.assertEqual(self.task["status"], "uncertain")
         self.assertNotIn("secret", self.task["message"])
         self.flow = HomeworkWorkflow(self.lms, 12, self.root, live=True)
         self.flow.run("sync")
         self.assertEqual(self.task["status"], "uncertain")
-        for action in ("generate", "approve"):
+        for action in ("generate", "submit"):
             with self.assertRaises(ValueError):
                 self.act(action)
         self.assertEqual(self.submission.return_value.submit.call_count, 1)
@@ -315,7 +355,7 @@ class WorkflowTest(unittest.TestCase):
         self.flow.run("sync")
         self.submission.return_value.submit.side_effect = KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
-            self.act("approve")
+            self.act("submit")
         self.assertEqual(self.task["status"], "submitting")
         self.flow = HomeworkWorkflow(self.lms, 12, self.root, live=True)
         self.flow.run("sync")
@@ -339,7 +379,7 @@ class WorkflowTest(unittest.TestCase):
         another = HomeworkWorkflow(self.lms, 12, self.root, live=True)
         with self.flow.lock:
             with self.assertRaises(RuntimeError):
-                another.run("approve", self.todo.id, self.task["version"])
+                another.run("submit", self.todo.id, self.task["version"])
         self.submission.assert_not_called()
         separate = HomeworkWorkflow(self.lms, 14, self.root)
         self.assertEqual(separate.read()["tasks"], {})
@@ -351,10 +391,10 @@ class WorkflowTest(unittest.TestCase):
         self.addCleanup(service.close)
         self.assertFalse(service.state()["auto"])
         self.assertFalse(service.state()["live"])
-        self.assertEqual(service.state()["tasks"][0]["status"], "review")
+        self.assertEqual(service.state()["tasks"][0]["status"], "generated")
         self.assertFalse(service.action("live")["success"])
         service.close()
-        self.assertFalse(service.action("approve")["success"])
+        self.assertFalse(service.action("submit")["success"])
 
     def test_selected_batch_never_expands_after_sync(self):
         other = replace(self.todo, activity_id=223)
@@ -366,7 +406,7 @@ class WorkflowTest(unittest.TestCase):
                 self.flow.run("prepare_selected", bad)
         self.lms.todos.return_value += [replace(other, activity_id=224)]
         self.flow.run("prepare_selected", selection)
-        self.assertEqual(self.task["status"], "review")
+        self.assertEqual(self.task["status"], "generated")
         self.assertEqual(self.model.call_count, 1)
         state = self.flow.read()["tasks"]
         self.assertEqual([state[k]["status"] for k in ("111-223", "111-224")], ["ready", "ready"])
@@ -377,6 +417,7 @@ class WorkflowTest(unittest.TestCase):
         self.submission.assert_not_called()
 
     def test_deadline_only_change_does_not_spend_again(self):
+        self.flow.live = True
         self.flow.run("sync")
         prior = self.task
         self.assertEqual(self.flow.read()["updates"], [])
@@ -385,11 +426,11 @@ class WorkflowTest(unittest.TestCase):
         self.flow.run("sync")
         task = self.task
         self.assertEqual(task["files"], prior["files"])
-        self.assertEqual(task["status"], "review")
+        self.assertEqual(task["status"], "generated")
         self.assertEqual(task["due_at"], changed.due_at)
         self.assertNotEqual(task["version"], prior["version"])
         with self.assertRaises(ValueError):
-            self.flow.run("approve", task["id"], prior["version"])
+            self.flow.run("submit", task["id"], prior["version"])
         self.flow.run("sync")
         self.assertEqual([u["kind"] for u in self.flow.read()["updates"]], ["deadline"])
         self.model.assert_called_once()
@@ -440,7 +481,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.task["preview"], prior["preview"])
         self.assertEqual(self.task["files"], prior["files"])
         self.assertNotIn(self.task["version"], [prior["version"], recent["version"]])
-        self.assertEqual(self.task["status"], "review")
+        self.assertEqual(self.task["status"], "generated")
         self.assertEqual(self.model.call_count, 3)
         (Path(recent["folder"]) / recent["files"][0]).write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "已变化"):
@@ -448,6 +489,7 @@ class WorkflowTest(unittest.TestCase):
         self.submission.assert_not_called()
 
     def test_transient_attachment_failure_preserves_deliverable_across_sync(self):
+        self.flow.live = True
         self.flow.run("sync")
         prior = self.task
         self.lms.download.side_effect = RuntimeError("offline")
@@ -455,7 +497,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.task["files"], prior["files"])
         self.assertTrue(self.task["sync_error"])
         with self.assertRaisesRegex(ValueError, "同步"):
-            self.act("approve")
+            self.act("submit")
         self.lms.download.side_effect = self.download
         self.flow.run("sync")
         self.assertEqual(self.task["version"], prior["version"])
@@ -475,7 +517,7 @@ class WorkflowTest(unittest.TestCase):
         self.act("generate_text", "图中要求为 A、B 两组取均值")
         self.model.assert_called_once()
         self.assertIn("取均值", self.prompt["feedback"])
-        self.assertEqual(self.task["status"], "review")
+        self.assertEqual(self.task["status"], "generated")
 
     @patch("homework_materials._run", return_value=b"\x0c")
     def test_scanned_pdf_blocks_text_generation_until_confirmed_transcript(self, _):
@@ -490,7 +532,7 @@ class WorkflowTest(unittest.TestCase):
         self.act("generate_text", "扫描件要求分析三组测量值")
         self.model.assert_called_once()
         self.assertIn("三组测量值", self.prompt["feedback"])
-        self.assertEqual(self.task["status"], "review")
+        self.assertEqual(self.task["status"], "generated")
         self.assertTrue(self.task["has_images"])
 
     def test_scanned_reference_with_same_name_does_not_block_readable_assignment(self):
@@ -503,7 +545,7 @@ class WorkflowTest(unittest.TestCase):
 
         with patch("homework_materials._read", side_effect=read):
             self.flow.run("sync")
-        self.assertEqual(self.task["status"], "review")
+        self.assertEqual(self.task["status"], "generated")
         self.assertFalse(self.task["has_images"])
         self.assertTrue(any("OCR" in note for note in self.task["checks"]))
         self.model.assert_called_once()
@@ -547,7 +589,7 @@ class WorkflowTest(unittest.TestCase):
         for field in ("history", "files", "preview", "receipt"):
             self.assertEqual(self.task[field], prior[field])
         with self.assertRaises(ValueError):
-            self.act("approve")
+            self.act("submit")
         self.lms.submissions.return_value = [row]
         self.act("reconcile")
         self.assertEqual(self.task["status"], "submitted")
@@ -587,7 +629,7 @@ class WorkflowTest(unittest.TestCase):
             raise requests.Timeout()
 
         self.submission.return_value.submit.side_effect = interrupted
-        self.act("approve")
+        self.act("submit")
         self.assertEqual(self.task["expected_uploads"], [19, 20])
         self.flow = HomeworkWorkflow(self.lms, 12, self.root, live=True)
         self.lms.todos.return_value = []

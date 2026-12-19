@@ -196,6 +196,25 @@ class ReadTests(OfflineLMS):
                          [(1, "说明.txt", 8), (2, "附件.docx", 123), (3, "数据.csv", 0)])
         self.assertNotEqual(detail.revision, task.revision)
 
+    def test_student_feed_filters_roles_before_loading_details(self):
+        self.expect("GET", "/api/todos", {"pages": 2, "total": 3, "todo_list": [
+            dict(TODO, id=16, is_student=False), dict(TODO, id=17, is_student=None)]})
+        self.expect("GET", "/api/todos?page=2", {"pages": 2, "total": 3, "todo_list": [TODO]})
+        self.assertEqual(self.lms.todos(), [TASK])
+        self.expect("GET", "/api/activities/20", dict(ACTIVITY, is_student=False))
+        with self.assertRaises(PermissionError):
+            self.lms.detail(TASK)
+        self.expect("GET", "/api/course/10/coursewares?page=1&page_size=50", {"activities": [
+            dict(is_student=False, uploads=[dict(id=1, allow_download=True)])]})
+        self.assertEqual(self.lms.courseware(10), [])
+
+    def test_personal_history_only_uses_session_owner(self):
+        self.expect("GET", "/api/profile", {"id": 30})
+        with self.assertRaises(PermissionError):
+            self.lms.submissions(TASK, 31)
+        self.expect("GET", HISTORY, {"list": [RECEIPT]})
+        self.assertEqual(self.lms.submissions(TASK, 30), [RECEIPT])
+
     def test_bad_dashboard_never_means_zero_todos(self):
         for data, status, error in [
             ({}, 302, PermissionError), ("login", 200, RuntimeError),

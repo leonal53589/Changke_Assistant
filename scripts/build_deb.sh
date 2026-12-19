@@ -44,7 +44,7 @@ CONTROL
 python3 scripts/release.py homepage >> "$root/DEBIAN/control"
 cat >> "$root/DEBIAN/control" <<'CONTROL'
 Description: 荔园畅课助手（非官方公开测试版）
- 由社区维护，独立于学校及教学平台。同步待办和课程资料，在本地生成、检查并验收作业。
+ 由社区维护，独立于学校及教学平台。帮助学生跟踪作业截止日、下载课程资料、生成和修改本机作业文件。
 CONTROL
 # Let dpkg remove only its own files. Never recursively delete the installation directory.
 chmod -R u+rwX,go+rX,go-w "$root"

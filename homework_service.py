@@ -1,4 +1,4 @@
-"""Desktop background jobs. Automatic runs can sync and generate, never approve."""
+"""Desktop background jobs. Automatic runs can sync and generate, never submit."""
 import threading
 from copy import deepcopy
 
@@ -10,7 +10,7 @@ import homework_gemini
 import homework_models
 from config import DEFAULT_DOWNLOAD_DIR
 from homework_lms import HomeworkLMS
-from homework_workflow import HomeworkWorkflow, message, validate_selection
+from homework_workflow import HomeworkWorkflow, message, validate_selection, validate_submission
 
 
 _SYNC = {"sync", "prepare", "auto_on", "auto_generate_on"}
@@ -18,7 +18,7 @@ _SINGLE = {"generate", "generate_text"}
 _GENERATE = _SINGLE | {"prepare", "prepare_selected", "auto_generate_on"}
 _ACTIONS = _SYNC | _GENERATE | {
     "detect", "engine_codex", "engine_api", "engine_off", "auto_generate_off",
-    "auto_off", "approve", "cancel", "codex_settings", "test_engine",
+    "auto_off", "submit", "cancel", "codex_settings", "test_engine",
     "engine_deepseek", "engine_gemini", "deepseek_settings", "gemini_settings", "reconcile", "restore",
 }
 
@@ -213,6 +213,11 @@ class HomeworkService:
                 task_id = dict(task_id)
             elif not all(isinstance(v, str) for v in (task_id, version, feedback)):
                 return {"success": False, "error": "无效的任务参数。"}
+            if action == "submit":
+                try:
+                    validate_submission(self.workflow.live, data["tasks"].get(task_id), version)
+                except (PermissionError, ValueError) as exc:
+                    return {"success": False, "error": message(exc)}
             if action == "generate_text" and not feedback.strip():
                 return {"success": False, "error": "请填写已核对的图片转录内容。"}
             settings = self._settings(data)
@@ -268,7 +273,7 @@ class HomeworkService:
                     self._test_result = result
             elif action.endswith("_settings"):
                 self.workflow.run(action, task_id, version)
-            elif action in _SINGLE | {"approve", "reconcile", "restore", "prepare_selected"}:
+            elif action in _SINGLE | {"submit", "reconcile", "restore", "prepare_selected"}:
                 self.workflow.run(action, task_id, version, feedback, engine=engine)
             else:
                 if action not in ("prepare", "sync"):

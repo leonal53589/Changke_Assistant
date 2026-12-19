@@ -73,14 +73,13 @@ const overview = (() => {
     const required = tasks.filter(t => !t.plan.optional);
     const sets = {
       all: required, week: required.filter(t=>t.plan.upcoming),
-      attention: required.filter(t=>t.last_error || ["blocked","error","uncertain"].includes(t.status)),
-      review: required.filter(t=>t.status === "review")
+      attention: required.filter(t=>t.last_error || ["blocked","error","uncertain"].includes(t.status))
     };
-    const heads = {all:"近期截止", week:"今天至未来 7 天", attention:"需要处理", review:"等待验收"};
+    const heads = {all:"近期截止", week:"今天至未来 7 天", attention:"需要处理"};
     const metrics = [
       ["all","必做待办",required.length, "另有 " + (tasks.length - required.length) + " 项选做或免交"],
       ["week","未来 7 天",sets.week.length, "含今天 · 北京时间"],
-      ["attention","需要处理",sets.attention.length,"另有 " + sets.review.length + " 项等待验收"],
+      ["attention","需要处理",sets.attention.length,sets.attention.length ? "查看缺少的材料或异常" : "当前没有异常"],
       ["courses",latest ? "最近学期" : "我的课程",count,latest || "查看课程资料"]
     ];
     ui("metrics").replaceChildren(...metrics.map(([key,label,n,note]) => {
@@ -128,8 +127,7 @@ const overview = (() => {
       if (plan.same_day>1) labels.push("同日 " + plan.same_day + " 项");
       if (plan.overdue) labels.unshift("已截止");
       else if (task.status === "error" || task.last_error) labels.unshift("需处理");
-      else if (task.status === "simulated") labels.unshift("已验收 · 未交");
-      else if (task.status === "review") labels.unshift("待验收");
+      else if (task.status === "generated") labels.unshift("已生成");
       else if (task.status === "uncertain") labels.unshift("待核实");
       else if (task.status === "blocked") labels.unshift("待补充");
       for (const label of labels.slice(0,2)) tags.append(el("span",label));
@@ -257,7 +255,7 @@ const overview = (() => {
     exportButton.onclick = async () => {
       ui("manageHint").textContent = await api().export_diagnostics() ? "已保存运行环境信息" : "未导出，请检查文件名或目录。";
     };
-    body.append(el("h3",ui("authText").textContent), el("p","退出时清除助手保存的畅课登录信息和本次输入的模型密钥。课程资料与验收记录会保留在本机。"),
+    body.append(el("h3",ui("authText").textContent), el("p","退出时清除助手保存的畅课登录信息和本次输入的模型密钥。课程资料、作业文件与历史版本会保留在本机。"),
       again, el("h3","环境诊断"),el("p","仅导出系统类型、架构、软件和依赖版本，不包含账号、路径、文件名或日志。"),exportButton);
   }
   function batch(tasks, model, execute) {
@@ -266,7 +264,7 @@ const overview = (() => {
     const rows = [];
     const update = () => {
       const checked = rows.filter(([box])=>box.checked).length;
-      ui("manageHint").textContent = "已选 " + checked + " 项 · 生成后逐份验收";
+      ui("manageHint").textContent = "已选 " + checked + " 项 · 生成后保存在本机";
       ui("manageApply").disabled = !checked;
     };
     body.append(el("p","仅列出当前筛选范围内待生成的任务。将向 " + model + " 发送所选任务、附件内容、相关课件与已配置的署名，并消耗额度。"));
@@ -299,7 +297,16 @@ const overview = (() => {
       row.append(box,text);
       body.append(row);
     }
-    body.append(el("p","仅恢复要求和材料仍相符的版本。恢复后需重新验收，已有版本会保留。"));
+    body.append(el("p","只可恢复要求和材料仍相符的版本。恢复会保留当前文件，不会更改畅课上的提交记录。"));
+  }
+  function submitFiles(task, execute) {
+    const body = manage("提交我的作业", "确认提交", execute);
+    body.append(el("h3", task.title), el("p", task.course + " · " + ui("authText").textContent),
+      el("p", "将用当前账号上传以下文件并正式提交到荔园畅课。"));
+    const files = el("ul", undefined, "submission-files");
+    for (const path of task.files) files.append(el("li",path.split(/[\\/]/).pop()));
+    body.append(files);
+    ui("manageHint").textContent = task.files.length + " 个文件 · 版本 " + task.version.slice(0,8);
   }
   function autoPrompt(model, execute) {
     const body = manage("开启同步后自动生成","开启并生成",execute);
@@ -412,5 +419,5 @@ const overview = (() => {
       showToast(error);
     }
   };
-  return { reset, render, draw, batch, history, autoPrompt, pickFiles, account };
+  return { reset, render, draw, batch, history, submitFiles, autoPrompt, pickFiles, account };
 })();

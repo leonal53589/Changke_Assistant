@@ -190,7 +190,7 @@ class CodexServiceTest(unittest.TestCase):
             self.assertEqual(state["queue_index"], 1)
             self.assertEqual(state["queue_total"], 2)
             self.assertEqual(state["progress"], "已执行 3 条命令")
-            for blocked in ("engine_api", "generate", "approve", "sync", "codex_settings"):
+            for blocked in ("engine_api", "generate", "submit", "sync", "codex_settings"):
                 self.assertFalse(self.service.action(blocked)["success"])
             self.assertTrue(self.service.action("cancel")["success"])
             self.assertFalse(self.idle()["can_cancel"])
@@ -219,17 +219,26 @@ class CodexServiceTest(unittest.TestCase):
             self.assertFalse(self.service.state()["busy"])
             self.assertFalse(self.service.action("sync")["success"])
 
-    def test_delivery_cannot_be_cancelled_as_if_it_were_generation(self):
+    def test_only_explicit_live_submission_starts_a_non_cancellable_worker(self):
         started, release = threading.Event(), threading.Event()
+        data = self.flow.read()
+        data["tasks"]["10-20"] = dict(id="10-20", kind="homework", version="abc",
+                                     status="generated", can_generate=True, materials=[], description="", due_at="")
 
         def run(*args, **kwargs):
             started.set()
             release.wait(3)
 
-        with patch.object(self.flow, "run", side_effect=run):
-            self.assertTrue(self.service.action("approve", "10-20", "abc")["success"])
+        with patch.object(self.flow, "read", return_value=data), patch.object(self.flow, "run", side_effect=run) as job:
+            self.assertFalse(self.service.action("submit", "10-20", "abc")["success"])
+            job.assert_not_called()
+            self.flow.live = True
+            self.assertFalse(self.service.action("submit", "10-20", "old")["success"])
+            job.assert_not_called()
+            self.assertTrue(self.service.action("submit", "10-20", "abc")["success"])
             self.assertTrue(started.wait(2))
             try:
+                job.assert_called_once_with("submit", "10-20", "abc", "", engine="codex")
                 self.assertFalse(self.service.state()["can_cancel"])
                 self.assertFalse(self.service.action("cancel")["success"])
                 self.assertFalse(self.flow.cancel.is_set())

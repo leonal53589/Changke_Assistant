@@ -78,7 +78,7 @@ def _capture(process) -> tuple[int, bytes, bytes]:
 
 
 def run_lab(source: str, files: dict[str, bytes]) -> dict:
-    """Use only a preloaded, trusted local image. Failure always leaves review blocked."""
+    """Use only a preloaded, trusted local image. Failure leaves the experiment incomplete."""
     def failure(reason):
         return {"ok": False, "stdout": "", "error": reason}
 

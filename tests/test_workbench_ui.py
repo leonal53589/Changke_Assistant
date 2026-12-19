@@ -11,12 +11,12 @@ from dashboard import enrich, parse_due
 
 @unittest.skipUnless(os.getenv("CHANGKE_TEST_UI") == "1", "需本机 Chromium 执行离线界面测试")
 class WorkbenchUI(unittest.TestCase):
-    def test_settings_review_and_download_progress(self):
+    def test_student_workspace_settings_and_download_progress(self):
         from playwright.sync_api import sync_playwright
 
         fixture = dict(
             tasks=[dict(id="1-2", course="测试课程", title="统计实验", due_at="", kind="homework",
-                        description="只读", status="review", message="", preview="<img src=x onerror=alert(1)>",
+                        description="只读", status="generated", message="", preview="<img src=x onerror=alert(1)>",
                         materials=[], files=["报告.docx"], checks=[], version="abc", folder="", updated_at="")],
             last_sync="", auto=False, live=False, busy=False, engine="gemini", ai_ready=True,
         )
@@ -35,6 +35,7 @@ class WorkbenchUI(unittest.TestCase):
         mock = """
         window.calls = [];
         window.pywebview = {api:{
+          open_course: async id => {window.openedCourse = id; return true},
           get_initial_state: async () => ({is_logged_in:true, user_name:"示例", download_dir:"example",
             courses:[{course_id:1, name:"测试课程", semester:"第一学期"}]}),
           homework_state: async () => JSON.parse(JSON.stringify(data)),
@@ -82,9 +83,22 @@ class WorkbenchUI(unittest.TestCase):
             self.assertFalse(page.locator(".agenda-item").count())
             page.click("#allDates")
             page.locator(".agenda-item").first.click()
-            page.wait_for_selector("#taskApprove")
-            self.assertEqual(page.inner_text("#taskApprove"), "确认验收")
-            self.assertIn("不会上传", page.inner_text("#reviewHint"))
+            page.wait_for_selector("#goSubmit")
+            self.assertFalse(page.locator("#taskApprove, [data-filter=review]").count())
+            self.assertNotIn("验收", page.locator("body").text_content())
+            self.assertTrue(page.is_hidden("#taskSubmit"))
+            self.assertIn("本机", page.inner_text("#actionHint"))
+            page.click("[data-filter=generated]")
+            self.assertEqual(page.locator(".task-row").count(), 1)
+            self.assertEqual(page.inner_text("#taskStatus"), "已生成")
+            page.click("#goSubmit")
+            self.assertEqual(page.evaluate("openedCourse"), 1)
+            self.assertFalse(page.evaluate("calls"))
+            page.click("#taskEdit")
+            self.assertTrue(page.is_hidden("#goSubmit"))
+            self.assertTrue(page.is_visible("#taskFeedback"))
+            page.click("#taskEdit")
+            page.click("[data-filter=active]")
             self.assertFalse(page.locator("#taskPreview img").count())
             for width, height in ((960, 620), (1120, 740), (1600, 980)):
                 page.set_viewport_size(dict(width=width, height=height))
@@ -113,6 +127,18 @@ class WorkbenchUI(unittest.TestCase):
             self.assertEqual(page.evaluate("calls.at(-1)"), ["restore", "1-2", "abc"])
             page.click("#checkReceipt")
             self.assertEqual(page.evaluate("calls.at(-1)"), ["reconcile", "1-2", "abc"])
+            # All actions are local JS doubles. Even explicit mode needs the current file list.
+            page.evaluate("data.live = true")
+            page.click("#checkReceipt")
+            page.wait_for_selector("#taskSubmit")
+            page.click("#taskSubmit")
+            self.assertIn("报告.docx", page.inner_text("#manageBody"))
+            page.click("#manage .shell-footer [data-close]")
+            self.assertFalse(page.evaluate('calls.some(c => c[0] === "submit")'))
+            page.click("#taskSubmit")
+            page.click("#manageApply")
+            self.assertEqual(page.evaluate("calls.at(-1)"), ["submit", "1-2", "abc"])
+            self.assertEqual(page.evaluate('calls.filter(c => c[0] === "submit").length'), 1)
             page.click("#taskBatch")
             self.assertEqual(page.locator("#manageBody input:disabled").count(), 1)
             page.click("#manageApply")

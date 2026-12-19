@@ -200,6 +200,52 @@ class TestGeneration(unittest.TestCase):
         self.assertEqual(updated.tables[0].cell(0, 1).text, "测试")
         self.assertEqual(Document(template).paragraphs[1].text, "请填写")
 
+    def test_only_student_template_slots_can_be_filled(self):
+        template = self.root / "实验模板.docx"
+        doc = Document()
+        doc.add_paragraph("一、学生成绩分析")
+        doc.add_paragraph("请填写")
+        doc.add_paragraph("二、指导教师评语：")
+        doc.add_paragraph()
+        row = doc.add_table(rows=1, cols=4).rows[0]
+        row.cells[0].text = "姓名"
+        row.cells[2].text = "成 绩："
+        row.cells[3].text = "____"
+        doc.save(template)
+        self.args["materials"] = [template]
+        for key in ("p3", "p4", "t1r1c3p1", "t1r1c4p1"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.answer([{"name": "报告.docx", "fill": {key: "优秀"}}])
+                generate(**self.args)
+        self.assertFalse(list(self.output.iterdir()))
+        self.answer([{"name": "报告.docx", "fill": {"p2": "成绩分析方法", "t1r1c2p1": "测试"}}])
+        result = generate(**self.args)
+        task = json.loads(self.session.post.call_args.kwargs["json"]["messages"][1]["content"])
+        self.assertEqual(set(task["template"]), {"p1", "p2", "t1r1c1p1", "t1r1c2p1"})
+        saved = Document(result["files"][0])
+        self.assertEqual(saved.paragraphs[3].text, "")
+        self.assertEqual(saved.tables[0].cell(0, 3).text, "____")
+        self.assertEqual(saved.tables[0].cell(0, 1).text, "测试")
+
+    def test_student_analysis_can_include_scores_as_data(self):
+        data = "# 分类模型对比\n| 模型 | Score | 得分 |\n| --- | --- | --- |\n| 线性 | 0.92 | 92 |"
+        self.answer([{"name": "结果.docx", "content": data}])
+        self.assertIn("0.92", generate(**self.args)["preview"])
+
+    def test_rejects_eval_fields_in_generated_report_and_student_paragraphs(self):
+        template = self.root / "模板.docx"
+        doc = Document()
+        doc.add_paragraph("正文")
+        doc.save(template)
+        self.args["materials"] = [template]
+        for item in ({"content": "实验结果\n## 教师评语：优秀"},
+                     {"content": "| 实验内容 | **教师评语及成绩** |\n| --- | --- |\n| 统计 | 100 |"},
+                     {"fill": {"p1": "实验结果\n实验成绩：100"}}):
+            with self.subTest(item=item), self.assertRaisesRegex(ValueError, "非学生填写"):
+                self.answer([{"name": "报告.docx", **item}])
+                generate(**self.args)
+        self.assertFalse(list(self.output.iterdir()))
+
     def test_append_docx_jpeg_uses_existing_section_and_keeps_content(self):
         doc = Document()
         doc.add_paragraph("原始内容")
@@ -213,7 +259,7 @@ class TestGeneration(unittest.TestCase):
         self.assertEqual(doc.paragraphs[-1].text, "图 2 实验数据")
         self.assertAlmostEqual(doc.inline_shapes[0].height.mm, 100, places=1)
 
-    def test_docx_missing_chart_blocks_review_and_retains_text(self):
+    def test_docx_missing_chart_marks_output_incomplete_and_retains_text(self):
         self.answer([{"name": "实验报告.docx", "content": "实验结论\n![图 1](missing.png)"}])
         result = generate(**self.args)
         self.assertFalse(result["complete"])

@@ -1,11 +1,11 @@
 [Desktop Entry]
 Name=荔园畅课助手
 Name[zh_CN]=荔园畅课助手
-GenericName=课程资料与作业管理
-Comment=同步荔园畅课待办，生成并验收作业，下载课程资料
+GenericName=学生课程与作业助手
+Comment=查看作业截止日，下载课程资料，生成和修改我的作业
 Exec=/usr/bin/changke-fetch
 Icon=changke-fetch
 Terminal=false
 Type=Application
-Categories=Education;Utility;Network;
+Categories=Education;
 StartupNotify=true

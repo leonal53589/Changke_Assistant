@@ -30,7 +30,7 @@ class DesktopFlow(unittest.TestCase):
         self.writes = []
         self.fake = create_base_session()
         self.fake.trust_env = False
-        self.fake.headers["X-SESSION-ID"] = "simulated"
+        self.fake.headers["X-SESSION-ID"] = "offline-session"
         self.addCleanup(self.fake.close)
 
     def respond(self, request, **kwargs):
@@ -51,7 +51,7 @@ class DesktopFlow(unittest.TestCase):
             payload = {}
         else:
             self.assertTrue(request.url.startswith(BASE_URL + "/"))
-            self.assertEqual(request.headers.get("X-SESSION-ID"), "simulated")
+            self.assertEqual(request.headers.get("X-SESSION-ID"), "offline-session")
             todo = {"course_name": "本地演示课", "id": 55, "course_id": 12, "title": "演示作业",
                     "type": "homework", "is_locked": False, "is_student": True}
             if path == "/api/profile":
@@ -76,7 +76,7 @@ class DesktopFlow(unittest.TestCase):
                 self.assertEqual(json.loads(request.body)["uploads"], [6])
                 payload = {}
             else:
-                raise AssertionError("unexpected simulated path " + path)
+                raise AssertionError("unexpected mock path " + path)
         r = requests.Response()
         r.status_code = 200
         r.headers["Content-Type"] = "application/json"
@@ -110,18 +110,31 @@ class DesktopFlow(unittest.TestCase):
             self.assertEqual(len(initial["courses"]), 1)
             self.wait_for(bridge, "ready")
             self.assertFalse(bridge.homework_state()["auto_generate"])
-            self.assertTrue(bridge.homework_action("prepare", "", "", "")["success"])
-            task = self.wait_for(bridge, "review")
+            generation = "auto_generate_on" if live else "prepare"
+            self.assertTrue(bridge.homework_action(generation, "", "", "")["success"])
+            task = self.wait_for(bridge, "generated")
+            self.assertEqual(bridge.homework_state()["auto_generate"], live)
             self.assertEqual(self.writes, [])
             self.assertIn("结果分析", task["preview"])
-            self.assertTrue(bridge.homework_action("approve", task["id"], task["version"], "")["success"])
-            self.wait_for(bridge, "submitted" if live else "simulated")
+            self.assertNotIn("approved_at", task)
+            self.assertFalse(bridge.homework_action("approve", task["id"], task["version"], "")["success"])
+            self.assertFalse(bridge.homework_action("submit", task["id"], "stale", "")["success"])
+            self.assertEqual(self.writes, [])
+            sent = bridge.homework_action("submit", task["id"], task["version"], "")
+            self.assertEqual(sent["success"], live)
+            if live:
+                result = self.wait_for(bridge, "submitted")
+                self.assertEqual(result["receipt"], "91")
+                self.assertFalse(bridge.homework_action("submit", task["id"], task["version"], "")["success"])
+            else:
+                self.assertIn("未启用提交", sent["error"])
+                self.assertEqual(self.wait_for(bridge, "generated"), task)
             self.assertEqual(self.writes, [
                 ("POST", "/api/uploads"), ("PUT", "/mock"), ("POST", "/api/course/activities/55/submissions")
             ] if live else [])
 
-    def test_dry_run_no_platform_writes(self):
+    def test_default_generation_never_writes_to_platform(self):
         self.check_desktop(False)
 
-    def test_review_then_submit_on_fully_mocked_transport(self):
+    def test_explicit_student_submit_on_fully_mocked_transport(self):
         self.check_desktop(True)

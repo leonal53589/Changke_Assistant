@@ -86,10 +86,22 @@ def validate_selection(selection, tasks):
             raise ValueError("所选作业已变化或不可生成，请刷新后重新选择。")
 
 
+def validate_submission(live, task, version):
+    """Check before queueing, and repeat under the account's writer lock."""
+    if live is not True:
+        raise PermissionError("当前未启用提交功能，请前往畅课提交。")
+    if not task or not version or task.get("version") != version:
+        raise ValueError("作业版本已变化，请刷新后再提交。")
+    if task.get("kind") != "homework" or task.get("status") != "generated" or not task.get("can_generate"):
+        raise ValueError("只能提交本人当前已生成的作业。")
+    if task.get("sync_error"):
+        raise ValueError("最近同步未成功，请先同步最新要求。")
+
+
 def _history(task):
     """Keep recoverable versions of the same assignment, never duplicate their histories."""
     versions = task.get("history", [])
-    if not task["files"] or task["status"] not in ("review", "simulated"):
+    if not task["files"] or task["status"] != "generated":
         return versions
     entry = {k: task[k] for k in ("version", "updated_at", "model", "engine", "skill", "status",
                                   "files", "hashes", "preview", "checks", "inputs", "content_revision")
@@ -107,7 +119,7 @@ def _verified_files(folder, task):
         raise ValueError("作业资料已变化，请重新生成。")
     files = {p.name: p.read_bytes() for p in _paths(folder, task["files"])}
     if not files or {k: hashlib.sha256(v).hexdigest() for k, v in files.items()} != task["hashes"]:
-        raise ValueError("交付文件已变化，请重新生成并验收。")
+        raise ValueError("作业文件已变化，请重新生成。")
     return files
 
 
@@ -152,7 +164,7 @@ _FORMAT = re.compile(
 
 
 def delivery_issues(requirements: str, files: list[Path]) -> list[str]:
-    """Catch unambiguous instructions before presenting an approval action."""
+    """Check explicit format requirements during generation, restoration and submission."""
     limit = delivery_limit(requirements)
     if limit:
         return [limit]
@@ -175,7 +187,7 @@ def delivery_issues(requirements: str, files: list[Path]) -> list[str]:
 
 
 class HomeworkWorkflow:
-    """Only an explicit approve action can dispatch a particular reviewed version."""
+    """Only an explicit student submit action can send the current generated files."""
 
     def __init__(self, lms: HomeworkLMS, account: int, download_dir: Path, *, live=False,
                  progress=None, cancel=None, queue=None, codex_override=None):
@@ -191,7 +203,7 @@ class HomeworkWorkflow:
         self.progress = progress or (lambda text: None)
         self.cancel = cancel or threading.Event()
         self.queue = queue or (lambda task_id, index, total: None)
-        self.live = live
+        self.live = live is True
         self.codex_override = codex_override
         self.engine_override = None
         self.deepseek_key = None  # Never serialize or put in a child process environment.
@@ -205,6 +217,20 @@ class HomeworkWorkflow:
         data = json.loads(self.index.read_text(encoding="utf-8"))
         if not isinstance(data.get("tasks"), dict):
             raise ValueError("本地待办记录损坏，已停止处理。")
+        # Normalize in memory. The next locked write persists this migration without
+        # modifying files, version IDs, submission receipts or interrupted jobs.
+        for task in data["tasks"].values():
+            for item in (task, *task.get("history", [])):
+                item.pop("approved_at", None)
+                if item.get("status") in ("review", "simulated"):
+                    item["status"] = "generated"
+                    if "message" in item:
+                        item["message"] = "作业文件已生成，可查看或继续修改。"
+                for key in ("message", "last_error"):
+                    if item.get(key):
+                        item[key] = item[key].replace("并验收", "").replace("验收", "核对").replace("检查意见", "生成提示")
+                if item.get("checks"):
+                    item["checks"] = [note.replace("验收", "自检") for note in item["checks"]]
         return data
 
     def _store(self, task, status, detail):
@@ -260,6 +286,10 @@ class HomeworkWorkflow:
             raise RuntimeError("其他窗口正在处理待办，请稍后再试。") from None
 
     def _run_job(self, action, task_id, version, feedback, prepare, engine):
+        if action == "submit":
+            validate_submission(self.live, self.state["tasks"].get(task_id), version)
+        elif action not in ("sync", "prepare_selected", "restore", "reconcile", "generate", "generate_text"):
+            raise ValueError("未识别的待办操作。")
         if self.lms.account() != self.account:
             raise PermissionError("登录账号已变化，请重新登录。")
         if action in ("sync", "prepare_selected"):
@@ -277,12 +307,10 @@ class HomeworkWorkflow:
             self._reconcile(task)
         elif action == "restore":
             self._restore(task, feedback)
-        elif action == "approve":
-            if task["status"] != "review":
-                raise ValueError("只能验收等待审核的版本。")
-            self._approve(task)
+        elif action == "submit":
+            self._submit(task)
         elif action in ("generate", "generate_text"):
-            if not task["can_generate"] or task["status"] not in ("ready", "blocked", "error", "review", "simulated"):
+            if not task["can_generate"] or task["status"] not in ("ready", "blocked", "error", "generated"):
                 raise ValueError("该作业当前无法重新生成。")
             if engine not in homework_engines.ENGINES or (engine == "api" and not homework_ai.ai_model()):
                 raise ValueError("请先配置生成引擎。")
@@ -290,8 +318,6 @@ class HomeworkWorkflow:
             a = self._refresh(task)
             self._prepare(a, {}, True, engine, feedback=feedback.strip(), force=True,
                           transcribed=action == "generate_text")
-        else:
-            raise ValueError("未识别的待办操作。")
 
     def _refresh(self, task) -> Assignment:
         current = next((t for t in self.lms.todos() if t.id == task["id"]), None)
@@ -300,14 +326,14 @@ class HomeworkWorkflow:
             raise ValueError(task["message"])
         a = self.lms.detail(current)
         if a.restriction() or a.revision != task["revision"]:
-            raise ValueError(a.restriction() or "教师已更新要求，请同步后重新验收。")
+            raise ValueError(a.restriction() or "作业要求已更新，请同步后查看最新内容。")
         return a
 
     def _restore(self, task, version):
-        if task["status"] not in ("blocked", "review", "simulated") or not task["can_generate"]:
+        if task["status"] not in ("blocked", "generated") or not task["can_generate"]:
             raise ValueError("当前状态不能恢复历史版本。")
         prior = next((v for v in task.get("history", []) if v["version"] == version), None)
-        if (not prior or prior["status"] not in ("review", "simulated") or
+        if (not prior or prior["status"] != "generated" or
                 prior.get("content_revision") != task.get("content_revision") or _input_hashes(prior) != _input_hashes(task)):
             raise ValueError("历史版本与当前要求不匹配，请重新生成。")
         a = self._refresh(task)
@@ -319,8 +345,7 @@ class HomeworkWorkflow:
             raise ValueError(issues[0])
         recovered.update(history=[v for v in _history(task) if v["version"] != version],
                          version=uuid.uuid4().hex, last_error="")
-        recovered.pop("approved_at", None)
-        self._store(recovered, "review", "已恢复历史文件，请重新验收。")
+        self._store(recovered, "generated", "已恢复所选版本，可查看或继续修改。")
 
     def _reconcile(self, task):
         """Only GET the student's records. Absence is never permission to replay a write."""
@@ -530,8 +555,8 @@ class HomeworkWorkflow:
         same_content = old.get("content_revision") == a.content_revision
         if "content_revision" not in old:
             # Migrate older indexes on their next sync, including an intervening deadline edit.
-            same_content = (old["title"], old["kind"], old["description"], old.get("inputs")) == (
-                a.title, a.kind, a.description, task["inputs"])
+            same_content = (old["title"], old["kind"], old["description"], _input_hashes(old)) == (
+                a.title, a.kind, a.description, _input_hashes(task))
         if a.restriction():
             if old.get("files"):
                 # Retain the previous delivery for local inspection even after closing.
@@ -545,9 +570,9 @@ class HomeworkWorkflow:
             task["checks"] = errors
             self._store(task, "error", "部分附件下载失败，暂停生成。")
         elif (same_content
-              and old.get("can_generate") and old["status"] in ("review", "simulated", "blocked", "ready")
+              and old.get("can_generate") and old["status"] in ("generated", "blocked", "ready")
               and _input_hashes(old) == _input_hashes(task)):
-            # Do not spend model tokens or change a reviewed draft on every timer tick.
+            # Do not spend model tokens or replace generated work on every timer tick.
             if old.pop("sync_error", False):
                 old["last_error"] = ""
             if old["revision"] != a.revision or old.get("inputs") != task["inputs"]:
@@ -555,9 +580,6 @@ class HomeworkWorkflow:
                            materials=task["materials"], inputs=task["inputs"])
             old.update(content_revision=a.content_revision, has_images=task["has_images"] or old.get("has_images", False),
                        course_id=a.course_id)
-            if old["status"] == "simulated" and self.live:
-                old["version"] = uuid.uuid4().hex
-                self._store(old, "review", "上次仅完成验收，请重新核对后提交。")
         else:
             self._store(task, "ready", "资料已同步，等待生成。")
 
@@ -613,7 +635,6 @@ class HomeworkWorkflow:
             homework_engines.check_images(engine, materials, a.description, transcribed, feedback)
             task.update(version=uuid.uuid4().hex, preview="", files=[], checks=list(warnings), engine=engine,
                         history=_history(task), last_error="", hashes={})
-            task.pop("approved_at", None)
             context, notes = build_context(materials, courseware, a.title + " " + a.description)
             requirements = a.instructions + "\n" + context.partition("【课程资料")[0]
             task["checks"].extend(notes)
@@ -677,10 +698,10 @@ class HomeworkWorkflow:
                 task["checks"].extend(issues)
                 self._store(task, "blocked", issues[0])
             elif not result["complete"] or not files or not task["preview"].strip():
-                self._store(task, "blocked", "作业尚未完成，请查看检查意见并补充所缺信息。")
+                self._store(task, "blocked", "作业尚未完成，请查看生成提示并补充所缺信息。")
             else:
                 task["version"] = fingerprint([task["version"], a.revision, task["inputs"], task["hashes"]])
-                self._store(task, "review", "请检查报告与交付文件，确认满足作业要求。")
+                self._store(task, "generated", "作业文件已生成，可查看或继续修改。")
         except (homework_codex.Cancelled, homework_models.EngineUnavailable):
             raise
         except Exception as exc:
@@ -698,10 +719,8 @@ class HomeworkWorkflow:
                 except OSError:
                     pass
 
-    def _approve(self, task):
-        self.progress("正在核对账号、截止时间和交付文件")
-        if task.get("sync_error"):
-            raise ValueError("最近同步未成功，请先同步最新要求。")
+    def _submit(self, task):
+        self.progress("正在核对账号、截止时间和作业文件")
         a = self._refresh(task)
         if delivery_limit(a.instructions):
             self._store(task, "blocked", delivery_limit(a.instructions))
@@ -722,11 +741,7 @@ class HomeworkWorkflow:
         except ValueError as exc:
             self._store(task, "blocked", str(exc))
             return
-        task["approved_at"] = now()
-        if not self.live:
-            self._store(task, "simulated", "已验收并核对文件，未上传或提交。")
-            return
-        self.progress("已通过验收，正在提交并核实回执")
+        self.progress("正在向畅课提交作业并核对回执")
         task["platform_status"] = "unverified"
         self._store(task, "submitting", "正在提交，请勿关闭窗口。")
 

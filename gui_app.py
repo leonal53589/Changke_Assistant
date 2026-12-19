@@ -66,13 +66,13 @@ def _check_runtime(base: Path):
         os.environ["CHANGKE_DOWNLOAD_DIR"] = str(Path(tmp) / "files")
         from gui_bridge import JSApi
 
-        pdf = Path(tmp) / "验收 测试.pdf"
+        pdf = Path(tmp) / "学生 测试.pdf"
         canvas = Canvas(str(pdf))
         canvas.drawString(30, 30, "Changke PDF")
         canvas.save()
         if "Changke PDF" not in _read(pdf, ".pdf"):
             raise RuntimeError("无法读取 PDF 正文。")
-        docx.Document().save(Path(tmp) / "验收.docx")
+        docx.Document().save(Path(tmp) / "报告.docx")
     print("本地运行依赖检查通过。")
 
 
@@ -91,7 +91,7 @@ def main():
         if original:
             os.environ["LD_LIBRARY_PATH"] = original
     parser = argparse.ArgumentParser(description="荔园畅课助手")
-    parser.add_argument("--live-submit", action="store_true", help="仅本次启动允许人工验收后正式提交，默认本地验收")
+    parser.add_argument("--live-submit", action="store_true", help="仅本次启动允许学生主动提交本人的作业，默认仅打开畅课网页")
     parser.add_argument("--check-runtime", action="store_true", help="离线检查打包依赖并退出，不打开窗口")
     args = parser.parse_args()
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))

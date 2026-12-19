@@ -100,6 +100,20 @@ class CodexFilesTests(unittest.TestCase):
         self.assertEqual(Document(result["files"][0]).paragraphs[1].text, "实验结果")
         self.assertEqual(Document(file).paragraphs[1].text, "正文")
 
+    def test_template_excludes_reserved_column_and_rejects_guessed_slot(self):
+        file = self.root / "实验模板.docx"
+        original = Document()
+        table = original.add_table(rows=2, cols=2)
+        table.cell(0, 0).text = "实验内容"
+        table.cell(0, 1).text = "评分"
+        original.save(file)
+        task = self.prepare([file])
+        self.assertEqual(set(task["template"]), {"t1r1c1p1", "t1r2c1p1"})
+        (self.result / "fields.json").write_text('{"t1r2c2p1":"100"}', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            self.collect(entry("实验.docx", "fields.json", "template"))
+        self.assertFalse(list(self.output.iterdir()))
+
     def test_image_is_verified_and_reencoded(self):
         self.prepare()
         image = self.result / "chart.png"
@@ -147,7 +161,7 @@ class CodexFilesTests(unittest.TestCase):
         self.assertEqual(caption.text, "图 1 样本分布")
         self.assertEqual(doc.paragraphs[-1].text, "最后一段")
 
-    def test_missing_external_unlisted_or_sibling_charts_block_approval(self):
+    def test_missing_external_unlisted_or_sibling_charts_mark_output_incomplete(self):
         self.prepare()
         for name in ("sibling.jpg", "unlisted.jpg"):
             Image.new("RGB", (80, 60)).save(self.result / name)
@@ -219,7 +233,7 @@ class CodexFilesTests(unittest.TestCase):
             self.collect(entry("report.txt", "source.txt"))
         self.assertFalse(list(symlink.iterdir()))
 
-    def test_empty_manifest_cannot_be_approved(self):
+    def test_empty_manifest_is_incomplete(self):
         self.prepare()
         result = self.collect()
         self.assertFalse(result["complete"])

@@ -31,6 +31,20 @@ def _sources(*rows):
                 yield row["data"]
 
 
+def student_view(row: dict) -> bool:
+    """Course and resource lists may omit roles. Exclude explicit staff-only rows."""
+    if "is_student" in row:
+        return _flag(row["is_student"]) is True
+    if any(_flag(row.get(k)) is True for k in ("is_teacher", "is_instructor", "is_assistant", "is_ta")):
+        return False
+    role = row.get("my_role") or row.get("user_role") or row.get("role")
+    if isinstance(role, dict):
+        role = role.get("type") or role.get("name")
+    return str(role).strip().lower() not in {
+        "teacher", "instructor", "ta", "teaching_assistant", "assistant", "admin", "教师", "助教", "管理员"
+    }
+
+
 def download_allowed(item: dict, activity: dict | None = None) -> bool:
     """Older LMS records may omit flags. A denial anywhere always wins."""
     if not isinstance(item, dict):
@@ -246,6 +260,8 @@ class TronClassClient:
             if rows is None:
                 continue
             for item in rows:
+                if not student_view(item):
+                    continue
                 cid = int(item.get("id") or 0)
                 if cid <= 0:
                     raise RuntimeError("课程编号无效，请重新获取课程。")
@@ -313,6 +329,8 @@ class TronClassClient:
         files = []
         for activity in self._pages(f"/api/courses/{int(course_id)}/homework-activities",
                                     ("activities", "homework_activities", "data")):
+            if not student_view(activity):
+                continue
             aid = activity.get("id")
             uploads = homework_uploads(activity)
             if not uploads and aid and download_allowed(activity):
@@ -321,6 +339,8 @@ class TronClassClient:
                     detail = self._get(f"/api/activities/{int(aid)}")
                 if not isinstance(detail, dict):
                     raise RuntimeError("无法读取作业附件详情。")
+                if not student_view(detail):
+                    continue
                 activity = {**activity, **detail}
                 uploads = homework_uploads(activity)
             folder = _text(activity.get("title")) or f"作业_{aid}"
@@ -332,7 +352,7 @@ class TronClassClient:
         ignored = ("homework", "quiz", "exam", "test")
         rows = self._pages(f"/api/course/{int(course_id)}/coursewares", ("activities",), optional=True)
         for act in rows or []:
-            if act.get("type") in ignored:
+            if act.get("type") in ignored or not student_view(act):
                 continue
             aid = act.get("id")
             title = _text(act.get("title")) or f"课件_{aid}"
@@ -340,6 +360,8 @@ class TronClassClient:
             if not uploads and aid and download_allowed(act):
                 detail = self._get(f"/api/activities/{int(aid)}")
                 if isinstance(detail, dict):
+                    if not student_view(detail):
+                        continue
                     act = {**act, **detail}
                     uploads = course_uploads(act)
                 elif not act.get("download_url"):
@@ -357,7 +379,7 @@ class TronClassClient:
 
             def walk(nodes, folder="", allowed=True):
                 for node in nodes:
-                    if not isinstance(node, dict) or node.get("type") in ignored:
+                    if not isinstance(node, dict) or node.get("type") in ignored or not student_view(node):
                         continue
                     kind = node.get("type")
                     label = _text(node.get("title") or node.get("name"))

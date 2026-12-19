@@ -19,7 +19,7 @@ import json, os, sys, time
 from pathlib import Path
 args = sys.argv[1:]
 if args == ["login", "status"]:
-    print("Logged in using ChatGPT (simulated)")
+    print("Logged in using ChatGPT (offline fixture)")
     sys.exit(0)
 assert "exec" in args and "--ignore-user-config" in args and "--ephemeral" in args
 assert "--no-daemon" in args and "--json" in args and args[-1] == "-"
@@ -27,7 +27,9 @@ assert 'default_permissions="changke"' in args
 assert "permissions.changke.network.enabled=false" in args
 assert any('":minimal"="read"' in value for value in args)
 assert not any(k in os.environ for k in ["CHANGKE_AI_KEY", "CODEX_API_KEY", "OPENAI_API_KEY", "CHANGKE_STUDENT_NAME"])
-assert "忽略" in sys.stdin.read()
+prompt = sys.stdin.read()
+assert "忽略" in prompt and "学生的学习助手" in prompt
+assert "实验报告自检清单" in prompt and "验收" not in prompt and "指导教师" not in prompt
 schema = json.loads(Path(args[args.index("--output-schema")+1]).read_text())
 assert "files" in schema["required"]
 job = json.loads(Path("input/task.json").read_text())
@@ -48,7 +50,7 @@ if job["title"] == "slow":
 if job["title"] == "error":
     emit("turn.failed", message="401 private info")
     sys.exit(1)
-manifest = {"complete":True, "checks":["请核对"], "zip":"",
+manifest = {"complete":True, "checks":["程序输出为 4"], "zip":"",
             "files":[{"name":"demo.py", "source":"demo.py", "format":"text"}]}
 Path("result/demo.py").write_text("print(2 + 2)")
 emit("item.completed",item={"type":"command_execution", "command":"echo CHANGKE_CHECK && python3 demo.py",
@@ -115,7 +117,7 @@ class CliTests(unittest.TestCase):
         restarted = HomeworkWorkflow(LMS(), 35, self.root)
         restarted.run("sync", prepare=True, engine="codex")
         task = restarted.read()["tasks"]["1-12"]
-        self.assertEqual(task["status"], "review")
+        self.assertEqual(task["status"], "generated")
         self.assertEqual(task["model"], "Codex CLI · gpt-6.2-sol · medium")
         restarted.run("codex_settings", "gpt-6.3-astra", "high")
         self.assertEqual(restarted.read()["tasks"]["1-12"], task)
@@ -184,7 +186,7 @@ class CliTests(unittest.TestCase):
         data = flow.read()
         self.assertFalse(data["auto_generate"])
         self.assertEqual(queued, [("1-1", 1, 3), ("1-2", 2, 3)])
-        self.assertEqual([t["status"] for t in data["tasks"].values()], ["review", "ready", "ready"])
+        self.assertEqual([t["status"] for t in data["tasks"].values()], ["generated", "ready", "ready"])
         task = data["tasks"]["1-1"]
         self.assertEqual(task["engine"], "codex")
         flow.cancel.clear()

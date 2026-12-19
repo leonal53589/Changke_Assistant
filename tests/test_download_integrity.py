@@ -187,6 +187,17 @@ class ResourceMetadataTests(unittest.TestCase):
         self.assertEqual(self.http.get.call_args.kwargs["params"]["page"], 2)
         self.assertNotIn("ongoing", self.http.get.call_args.args[0])
 
+    def test_omit_staff_courses_and_activities_without_hiding_legacy_enrolments(self):
+        rows = [dict(id=1, is_teacher=True), dict(id=2, is_student=False), dict(id=3, my_role="ta"),
+                dict(id=4, name="课程"), dict(id=5, is_student=True, teachers=[{"name":"讲师"}])]
+        self.http.get.side_effect = [response({"id": 123}), response({"courses": rows}),
+                                     response({"activities": [dict(id=6, is_teacher=True)]}),
+                                     response({"activities": [dict(id=7, role="teacher")]})]
+        self.assertEqual([c.course_id for c in self.client.get_enrolled_courses()], [4, 5])
+        self.assertEqual(self.client.get_homework_files(4), [])
+        self.assertEqual(self.client.get_courseware_files(4), [])
+        self.assertEqual(self.http.get.call_count, 4)
+
     def test_permission_denial_overrides_duplicate_and_parent_grant(self):
         for obj in [dict(allow_download=False), dict(can_download="false"), dict(is_locked=1),
                     dict(data={"allow_download": 0})]:
