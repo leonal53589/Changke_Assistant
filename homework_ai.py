@@ -549,12 +549,18 @@ def generate(*, title: str, course: str, description: str, materials: list[Path]
             for name, body in files.items():
                 z.writestr(name, body)
         files = {archive: buffer.getvalue()}
-    paths = []
-    for name, body in files.items():
-        path = output.absolute() / name
+    paths = [output.absolute() / name for name in files]
+    # Windows can follow a dangling symlink even in "xb" mode. Check each
+    # directory entry without following it before writing any part of the set.
+    for path in paths:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        raise FileExistsError(f"交付文件已存在：{path.name}")
+    for path, body in zip(paths, files.values()):
         with path.open("xb") as f:
             f.write(body)
-        paths.append(path)
     if not files:
         checks.append("未生成作业文件。")
     if record:

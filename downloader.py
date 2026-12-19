@@ -15,7 +15,10 @@ import requests
 from filelock import FileLock, Timeout
 from tqdm import tqdm
 
-from config import DOWNLOAD_CHUNK_SIZE, DOWNLOAD_TIMEOUT, MANIFEST_FILENAME, MAX_RETRIES, RETRY_BACKOFF
+from config import (
+    DOWNLOAD_CHUNK_SIZE, DOWNLOAD_TIMEOUT, MANIFEST_FILENAME, MAX_RETRIES, RETRY_BACKOFF,
+    canonical_directory,
+)
 from tronclass_client import DownloadableFile, TronClassClient, school_download_url
 
 def sanitize_name(name: str, fallback: str = "unnamed") -> str:
@@ -139,10 +142,17 @@ class ManifestManager:
             return self._valid_path(entry)
         return None
 
-    def register(self, account, course_id, file_id, name, size, modified, path):
+    def _local_file(self, path: Path) -> Path:
+        # A Windows temp path may use a short directory name, unlike the resolved manifest root.
         path = Path(path).absolute()
-        if path.resolve() != path or not path.is_relative_to(self.root_dir) or not path.is_file():
+        path = canonical_directory(path.parent) / path.name
+        if (not path.is_relative_to(self.root_dir) or path.is_symlink() or path.resolve() != path
+                or not path.is_file()):
             raise ValueError("文件必须位于下载目录内，不能是符号链接。")
+        return path
+
+    def register(self, account, course_id, file_id, name, size, modified, path):
+        path = self._local_file(path)
         actual = path.stat().st_size
         if not actual or (size and size != actual):
             raise ValueError("下载文件大小不完整。")
@@ -158,12 +168,16 @@ class ManifestManager:
     def is_downloaded(self, file_id: str, local_path: Path, expected_size: int = 0) -> bool:
         self.refresh()
         entry = self.records.get(str(file_id))
-        return bool(entry and (not expected_size or expected_size == entry.get("size"))
-                    and self._valid_path(entry) == local_path.absolute())
+        if not entry or (expected_size and expected_size != entry.get("size")):
+            return False
+        try:
+            return self._valid_path(entry) == self._local_file(local_path)
+        except (OSError, ValueError, RuntimeError):
+            return False
 
     def record_download(self, file_id: str, local_path: Path, size: int, url: str = ""):
-        path = local_path.absolute()
-        if path.resolve() != path or path.stat().st_size != size:
+        path = self._local_file(local_path)
+        if path.stat().st_size != size:
             raise ValueError("下载文件校验失败。")
         self._update({str(file_id): {"path": path.relative_to(self.root_dir).as_posix(),
                                      "size": size, "sha256": _digest(path)}})

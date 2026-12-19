@@ -119,11 +119,36 @@ class TestGeneration(unittest.TestCase):
 
     def test_does_not_follow_existing_symlink(self):
         target = self.root / "target"
-        (self.output / "file.txt").symlink_to(target)
-        self.answer([{"name": "file.txt", "content": "test"}])
+        link = self.output / "file.txt"
+        link.symlink_to(target)
+        self.answer([{"name": "first.txt", "content": "first"}, {"name": "file.txt", "content": "test"}])
         with self.assertRaises(FileExistsError):
             generate(**self.args)
         self.assertFalse(target.exists())
+        target.write_bytes(b"original")
+        with self.assertRaises(FileExistsError):
+            generate(**self.args)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(target.read_bytes(), b"original")
+        self.assertFalse((self.output / "first.txt").exists())
+
+    def test_existing_file_and_late_collision_are_not_overwritten(self):
+        path = self.output / "file.txt"
+        path.write_bytes(b"original")
+        self.answer([{"name": path.name, "content": "test"}])
+        with self.assertRaises(FileExistsError):
+            generate(**self.args)
+        # Simulate another writer creating the file immediately after preflight.
+        stat = Path.lstat
+
+        def before_creation(p):
+            if p == path:
+                raise FileNotFoundError
+            return stat(p)
+
+        with patch.object(Path, "lstat", before_creation), self.assertRaises(FileExistsError):
+            generate(**self.args)
+        self.assertEqual(path.read_bytes(), b"original")
 
     def test_bad_json_truncation_and_http_errors(self):
         self.answer([], complete="true")

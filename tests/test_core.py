@@ -52,6 +52,26 @@ class TestManifestManager(unittest.TestCase):
             self.assertTrue(mgr2.is_downloaded("123", test_file, expected_size=13))
             self.assertFalse(mgr2.is_downloaded("123", test_file, expected_size=999))
 
+    def test_manifest_does_not_accept_file_or_directory_links(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            mgr = ManifestManager(root)
+            folder = root / "资料"
+            folder.mkdir()
+            file = folder / "课件.txt"
+            file.write_bytes(b"abc")
+            mgr.record_download("1", file, size=3)
+            (root / "link.txt").symlink_to(file)
+            (root / "linked").symlink_to(folder, target_is_directory=True)
+            for link in (root / "link.txt", root / "linked" / file.name):
+                with self.subTest(link=link):
+                    self.assertFalse(mgr.is_downloaded("1", link))
+                    with self.assertRaises(ValueError):
+                        mgr.record_download("1", link, size=3)
+                    with self.assertRaises(ValueError):
+                        mgr.register(1, 2, 3, file.name, 3, "", link)
+            self.assertTrue(mgr.is_downloaded("1", file))
+
 
 class TestDownloaderRetryAndIntegrity(unittest.TestCase):
     def setUp(self):

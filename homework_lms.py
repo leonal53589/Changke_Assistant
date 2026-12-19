@@ -16,7 +16,7 @@ import requests
 from lxml import html
 from PIL import Image
 
-from config import BASE_URL, DOWNLOAD_CHUNK_SIZE, DOWNLOAD_TIMEOUT, REQUEST_TIMEOUT
+from config import BASE_URL, DOWNLOAD_CHUNK_SIZE, DOWNLOAD_TIMEOUT, REQUEST_TIMEOUT, canonical_directory
 from downloader import check_download_content, sanitize_name
 from tronclass_client import (TronClassClient, course_uploads, download_allowed, explicitly_downloadable,
                               homework_uploads, school_download_url, student_view)
@@ -322,8 +322,9 @@ class HomeworkLMS:
     def download(self, file: Attachment, directory: Path) -> Path:
         if not file.allowed:
             raise PermissionError(f"{file.reason or '教师未开放下载'}：{file.name}")
-        path = directory / file.key / file.name
-        if path.resolve() != path.absolute():
+        folder = canonical_directory(directory / file.key)
+        path = folder / file.name
+        if path.parent != folder or path.is_symlink() or path.resolve() != path:
             raise ValueError("资料目录存在符号链接。")
         if path.is_file() and path.stat().st_size and (not file.size or path.stat().st_size == file.size):
             return path

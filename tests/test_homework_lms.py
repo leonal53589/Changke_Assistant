@@ -84,10 +84,27 @@ class OfflineLMS(unittest.TestCase):
         return response
 
     def tearDown(self):
-        self.assertFalse(self.expected)
+        # Don't dump an entire binary fixture into a CI log on a missed request.
+        self.assertEqual(len(self.expected), 0, "有未发出的模拟请求")
 
 
 class ReadTests(OfflineLMS):
+    def test_download_rejects_links_including_parent_and_dangling_target(self):
+        file = Attachment.parse({"id": 1, "name": "实验.txt", "size": 4, "allow_download": True})
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "资料"
+            target = root / file.key
+            target.mkdir(parents=True)
+            alias = base / "link"
+            alias.symlink_to(root, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "符号链接"):
+                self.lms.download(file, alias)
+            (target / file.name).symlink_to(base / "missing.txt")
+            with self.assertRaisesRegex(ValueError, "符号链接"):
+                self.lms.download(file, root)
+            self.assertFalse((base / "missing.txt").exists())
+
     def test_rich_images_are_restricted_and_deduplicated(self):
         path = "/api/uploads/99/in-rich-content"
         forbidden = [f"http://lms.szu.edu.cn{path}", f"https://other.example{path}", path + "?q=1",

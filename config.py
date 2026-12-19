@@ -2,6 +2,7 @@
 Configuration module for Changke_Fetch (深圳大学荔园畅课资料拉取软件)
 """
 import os
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -14,6 +15,29 @@ COURSES_PAGE_URL = f"{BASE_URL}/user/courses#/"
 # 判断是否处于 PyInstaller 打包环境
 IS_FROZEN = getattr(sys, "frozen", False)
 PROJECT_ROOT = Path(__file__).parent.resolve()
+
+
+def canonical_directory(path: Path) -> Path:
+    """Permit Windows short directory names without following links or junctions."""
+    path = Path(path).absolute()
+    if ".." in path.parts:
+        raise ValueError("资料目录不允许包含上级路径。")
+    resolved = path.resolve()
+    if path == resolved:
+        return resolved
+    if os.name != "nt":
+        raise ValueError("资料目录存在符号链接。")
+    # Windows TEMP can contain an 8.3 alias such as RUNNER~1. Inspect the
+    # original components, since resolve() has already followed any links.
+    for part in (*reversed(path.parents), path):
+        try:
+            attrs = part.lstat().st_file_attributes
+        except FileNotFoundError:
+            break
+        if attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("资料目录存在符号链接或目录联接。")
+    return resolved
+
 
 def is_directory_writable(p: Path) -> bool:
     """检测目录是否对当前用户拥有完全写入权限"""

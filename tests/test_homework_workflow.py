@@ -193,7 +193,8 @@ class WorkflowTest(unittest.TestCase):
         http.get.return_value.iter_content.return_value = [data]
         loader = Downloader(self.root, http, account=12)
         self.assertTrue(loader.download_file("课程", item, max_retries=1, progress=lambda *_: None)[0])
-        manual = self.root / "课程" / "课件" / file.name
+        # Windows may spell the same temp directory using an 8.3 alias.
+        manual = self.root.resolve() / "课程" / "课件" / file.name
         self.assertEqual(self.flow._courseware(111), ([manual], []))
         self.lms.download.assert_not_called()
         edited = b"x" * len(data)
