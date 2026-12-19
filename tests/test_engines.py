@@ -14,6 +14,7 @@ from docx import Document
 from PIL import Image
 
 import homework_ai
+import homework_codex
 import homework_engines
 import homework_gemini
 from homework_lms import Assignment
@@ -212,6 +213,40 @@ class ProviderTests(unittest.TestCase):
             flow.run("generate", "2-4", original["version"], "修改", engine="deepseek")
         self.assertEqual(flow.read()["tasks"]["2-4"], original)
         lms.submissions.assert_not_called()
+
+    def test_only_platform_sources_are_templates_across_engines(self):
+        materials = []
+        for name in ("本人报告.docx", "上版报告.docx", "作业模板.docx"):
+            path = self.root / name
+            doc = Document()
+            doc.add_paragraph(path.stem)
+            doc.save(path)
+            materials.append(path)
+
+        def capture(work, *_):
+            job = json.loads((work / "input/task.json").read_text(encoding="utf-8"))
+            seen.append(job["template"])
+            return dict(complete=False, files=[], zip="", checks=["offline"])
+
+        for engine in ("codex", "deepseek", "gemini"):
+            for allowed in ([], materials[-1:]):
+                with self.subTest(engine=engine, allowed=bool(allowed)):
+                    output = self.root / (engine + str(len(allowed)))
+                    output.mkdir()
+                    args = dict(title="实验", course="课程", description="实验要求", output=output,
+                                context="上版报告与个人材料", materials=materials, template_sources=allowed,
+                                probe=True)
+                    expected = {"p1": "作业模板"} if allowed else {}
+                    if engine == "codex":
+                        seen = []
+                        with patch("homework_codex._run", side_effect=capture):
+                            homework_codex.generate(**args)
+                        self.assertEqual(seen, [expected])
+                    else:
+                        with patch("homework_" + engine + ".ask", return_value=WORD) as ask:
+                            model = homework_engines.catalog(engine)[0][0]["id"]
+                            homework_engines.generate(engine=engine, model=model, effort="low", **args)
+                        self.assertEqual(ask.call_args.kwargs["task"]["template"], expected)
 
     def test_original_cover_and_tables_not_exposed_as_fill_targets(self):
         path = self.root / "实验报告原稿.docx"

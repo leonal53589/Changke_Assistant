@@ -172,6 +172,32 @@ class TestGeneration(unittest.TestCase):
         run_lab.assert_not_called()
 
     @patch("homework_ai.run_lab")
+    def test_same_name_data_uses_distinct_sources_and_runtime_aliases(self, run_lab):
+        os.environ["CHANGKE_LAB_IMAGE"] = "my-lab:1"
+        sample = self.root / "资料" / "data.csv"
+        actual = self.root / "个人材料" / ("a" * 32) / "工程" / "data.csv"
+        prior = self.root / "交付" / "v1" / "DATA.CSV"
+        reserved = self.root / "资料" / "input-01.csv"
+        for path, data in ((sample, b"1"), (actual, b"2"), (prior, b"3"), (reserved, b"4")):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        self.args.update(materials=[sample, actual, prior, reserved])
+        self.answer([{"name": "报告.txt", "content": "结果"}])
+        self.response.json.side_effect = [
+            {"choices": [{"message": {"content": json.dumps({"python": "print(2)"})}}]},
+            self.response.json.return_value]
+        run_lab.return_value = {"ok": True, "exit_code": 0, "stdout": "2", "error": ""}
+        generate(**self.args)
+        sent = json.loads(self.session.post.call_args_list[0].kwargs["json"]["messages"][1]["content"])
+        inputs = run_lab.call_args.args[1]
+        self.assertEqual(set(inputs), set(sent["lab_inputs"]))
+        self.assertNotIn("data.csv", inputs)
+        self.assertNotIn(str(self.root), str(sent["lab_sources"]))
+        self.assertEqual({source: inputs[name] for name, source in sent["lab_sources"].items()},
+                         {"作业附件 · data.csv": b"1", "个人材料 · 工程/data.csv": b"2",
+                          "当前版本 · DATA.CSV": b"3", "作业附件 · input-01.csv": b"4"})
+
+    @patch("homework_ai.run_lab")
     def test_experiment_feedback_and_record(self, run_lab):
         os.environ["CHANGKE_LAB_IMAGE"] = "my-lab:1"
         source = "print(2+3)"
@@ -179,7 +205,7 @@ class TestGeneration(unittest.TestCase):
         self.response.json.side_effect = [
             {"choices": [{"message": {"content": json.dumps({"python": source})}}]},
             self.response.json.return_value]
-        run_lab.return_value = {"ok": True, "stdout": "5", "error": ""}
+        run_lab.return_value = {"ok": True, "exit_code": 0, "stdout": "5", "error": ""}
         result = generate(**self.args)
         run_lab.assert_called_once_with(source, {})
         self.assertEqual(self.session.post.call_count, 2)
@@ -187,6 +213,10 @@ class TestGeneration(unittest.TestCase):
         self.assertEqual(sent["experiment"]["stdout"], "5")
         self.assertTrue(result["complete"])
         self.assertIn("运行成功", result["checks"][0])
+        run, = result["runs"]
+        self.assertEqual((run["kind"], run["source"], run["exit_code"]), ("experiment", "python", 0))
+        self.assertTrue(run["verified"])
+        self.assertEqual(run["output"], "5")
         self.assertIn("运行输出】\n5", result["preview"])
         self.assertEqual((self.output / "报告.txt").read_text(), "5")
 

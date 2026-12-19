@@ -14,6 +14,18 @@ from homework_lab import lab_inputs, run_lab
 
 
 class TestLab(unittest.TestCase):
+    def test_lab_never_gets_an_unfiltered_personal_workbook(self):
+        with tempfile.TemporaryDirectory() as root:
+            personal = Path(root) / "个人材料" / ("a" * 32) / "data.xlsx"
+            personal.parent.mkdir(parents=True)
+            personal.write_bytes(b"hidden")
+            draft = Path(root) / "交付" / "draft" / "files.zip"
+            draft.parent.mkdir(parents=True)
+            with ZipFile(draft, "w") as z:
+                z.writestr("data.xlsx", b"private")
+                z.writestr("data.csv", b"1,2")
+            self.assertEqual(lab_inputs([personal, draft]), {"data.csv": b"1,2"})
+
     def test_lab_only_reads_data(self):
         with tempfile.TemporaryDirectory() as root:
             folder = Path(root)
@@ -34,6 +46,15 @@ class TestLab(unittest.TestCase):
             with patch.dict(os.environ, {"CHANGKE_LAB_IMAGE": image}):
                 self.assertFalse(run_lab("print(1)", {})["ok"])
         popen.assert_not_called()
+
+    def test_same_name_data_cannot_be_partially_loaded(self):
+        with tempfile.TemporaryDirectory() as root:
+            first, second = Path(root) / "data.csv", Path(root) / "other" / "data.csv"
+            first.write_bytes(b"1")
+            second.parent.mkdir()
+            second.write_bytes(b"2")
+            with patch("homework_lab._MAX_DATA", 1), self.assertRaisesRegex(ValueError, "同名数据"):
+                lab_inputs([first, second])
 
     def simulate(self, engine="docker", code=0, stdout=b"3", stderr=b"", timeout=False):
         process = MagicMock()
@@ -69,6 +90,8 @@ class TestLab(unittest.TestCase):
         for engine in ("docker", "podman"):
             result = self.simulate(engine=engine)
             self.assertTrue(result["ok"])
+            self.assertTrue(result["attempted"])
+            self.assertEqual(result["exit_code"], 0)
             self.assertEqual(result["stdout"], "3")
             self.assertIn("--host=unix:///var/run/docker.sock" if engine == "docker" else "--remote=false",
                           self.command)
@@ -87,3 +110,5 @@ class TestLab(unittest.TestCase):
             result = self.simulate(**params)
             self.assertFalse(result["ok"])
             self.assertTrue(result["error"])
+            self.assertTrue(result["attempted"])
+            self.assertEqual(result["exit_code"], None if "timeout" in params else params.get("code", 0))

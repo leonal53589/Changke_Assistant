@@ -11,7 +11,7 @@ body:
     id: version
     attributes:
       label: 助手版本与安装方式
-      placeholder: 例如 1.4.1，源码或 deb
+      placeholder: 例如 1.5.0，源码或 deb
     validations:
       required: true
   - type: input

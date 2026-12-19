@@ -6,6 +6,7 @@
   <title>荔园畅课助手 · 深圳大学</title>
   <link rel="stylesheet" href="tasks.css">
   <link rel="stylesheet" href="overview.css">
+  <link rel="stylesheet" href="workspace.css">
 </head>
 <body>
   <svg class="sprites" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -178,13 +179,25 @@
                 <span id="taskStatus"></span>
               </div>
               <h2 id="taskTitle"></h2>
+              <div class="row task-choices">
+                <button id="taskAI" aria-haspopup="dialog" aria-controls="workDialog" class="btn-sm">
+                  <svg class="icon" viewBox="0 0 24 24"><use href="#sparkle"/></svg>
+                  <span></span><svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+                <button id="coursePolicy" aria-haspopup="dialog" aria-controls="workDialog" class="btn-sm">
+                  <svg class="icon" viewBox="0 0 24 24"><path d="M3 7h6m4 0h8M3 17h10m4 0h4M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg>
+                  <span></span><svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+              </div>
             </div>
             <div id="taskSections" class="task-tabs">
-              <button data-section="requirements">作业要求</button>
+              <button data-section="requirements">作业要求<span id="missingCount" hidden></span></button>
+              <button data-section="materials">实验材料<span id="materialCount"></span></button>
+              <button data-section="runs">执行记录<span id="runCount"></span></button>
               <button data-section="report">报告预览</button>
-              <button data-section="files">文件清单<span></span></button>
-              <button id="taskFolder" class="btn-sm">
-                <svg class="icon" viewBox="0 0 24 24"><use href="#folder"/></svg>打开目录
+              <button data-section="files">交付文件<span id="fileTotal"></span></button>
+              <button id="taskFolder" class="btn-sm" aria-label="打开作业目录">
+                <svg class="icon" viewBox="0 0 24 24"><use href="#folder"/></svg><b>打开目录</b>
               </button>
             </div>
             <div id="taskContent" class="scroll">
@@ -192,6 +205,7 @@
                 <span id="platformStatus"></span><button id="platformOpen" class="btn-sm">畅课原页 ↗</button>
                 <button id="checkReceipt" class="btn-sm">查询提交记录</button><button id="historyOpen" class="btn-sm" hidden>历史版本</button>
               </div>
+              <div id="fileChange" class="task-notice blocked" role="status" hidden></div>
               <div id="lastFailure" class="task-notice" hidden></div>
               <div id="taskMessage" class="task-notice" hidden></div>
               <div id="taskReport">
@@ -202,22 +216,48 @@
                 </details>
                 <div class="task-text" id="taskPreview"></div>
               </div>
-              <p id="taskRequirements" class="task-text"></p>
-              <div id="taskFiles">
-                <h3>我的作业文件</h3>
-                <ul id="taskOutputs"></ul>
+              <div id="taskBrief">
+                <div id="taskAnalysis"></div>
+                <h3>畅课原文</h3>
+                <p id="taskRequirements" class="task-text"></p>
+              </div>
+              <div id="taskMaterials">
+                <div class="row resource-tools">
+                  <h3>我的实验材料</h3>
+                  <button id="addProject" class="btn-secondary btn-sm">导入工程</button>
+                  <button id="addPersonal" class="btn-primary btn-sm">
+                    <svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>添加文件
+                  </button>
+                </div>
+                <p id="personalHint" class="work-explain"></p>
+                <ul id="personalFiles" class="resource-list"></ul>
                 <h3>作业附件</h3>
-                <ul id="taskInputs"></ul>
+                <ul id="taskInputs" class="resource-list"></ul>
+              </div>
+              <div id="taskRuns"></div>
+              <div id="taskFiles">
+                <div class="row resource-tools">
+                  <h3 id="outputHeading">当前版本</h3>
+                  <button id="addFinal" class="btn-secondary btn-sm" aria-haspopup="dialog">导入最终文件</button>
+                  <button id="chooseFinal" class="btn-primary btn-sm" aria-haspopup="dialog">选择定稿</button>
+                </div>
+                <p id="deliveryHint" class="work-explain"></p>
+                <ul id="taskOutputs" class="resource-list"></ul>
               </div>
             </div>
             <div id="taskActions">
               <details id="generationNotice" hidden><summary></summary><p></p></details>
+              <div id="revisionOptions" class="row" hidden>
+                <button class="btn-secondary btn-sm" id="revisionFiles" aria-haspopup="dialog"></button>
+                <span>读取所选文件的最新内容，另存为新版本。</span>
+              </div>
               <label id="transcriptRow" hidden><input type="checkbox" id="confirmTranscript"> 已核对全部图片，并在下方补充图中要求</label>
               <textarea id="taskFeedback" hidden rows="2" aria-label="补充要求" placeholder="描述你想修改的内容，或补充自己的实验结果"></textarea>
               <div class="task-buttons">
                 <p id="actionHint"></p>
                 <button id="taskEdit" class="btn-secondary" aria-controls="taskFeedback">继续修改</button>
                 <button id="taskGenerate" class="btn-primary">重新生成</button>
+                <button id="reviewFiles" class="btn-primary" hidden>整理交付文件</button>
                 <button id="goSubmit" class="btn-primary" hidden>去畅课提交 ↗</button>
                 <button id="taskSubmit" class="btn-primary" aria-haspopup="dialog" hidden>提交作业</button>
               </div>
@@ -355,9 +395,16 @@
         <p id="engineGuide"></p>
       </section>
       <label class="auto-switch engine-auto">
-        <span><b>同步后自动生成</b><small>开启后立即同步全部课程并生成待办作业。切换引擎会关闭此选项。</small></span>
+        <span><b>默认同步后自动生成</b><small>开启后立即同步，按各课程策略生成。关闭或切换引擎会暂停自动生成。含个人材料的作业须单独生成。</small></span>
         <input id="autoGenerate" type="checkbox" role="switch">
       </label>
+      <section id="courseSettings" hidden>
+        <div class="row">
+          <button id="courseToggle" aria-controls="courseRows" aria-expanded="false" class="btn-sm"></button>
+          <button id="pauseCourses" class="btn-sm btn-secondary" hidden>停止全部自动生成</button>
+        </div>
+        <div id="courseRows" class="scroll" hidden></div>
+      </section>
       <div class="engine-note">
         <p>仅生成实验报告时，自动启用「高分实验报告」Skill。</p>
         <p>生成时会把作业资料和补充要求发送给所选引擎，测试连接只发送一道固定小题。两者均消耗额度。</p>
@@ -365,6 +412,18 @@
     </div>
   </dialog>
   <div id="toast" role="status"></div>
+  <dialog id="workDialog" class="shell" aria-labelledby="workTitle">
+    <div class="row shell-title">
+      <div><h2 id="workTitle"></h2><small id="workTarget"></small></div>
+      <button class="btn-sm" data-close aria-label="关闭">×</button>
+    </div>
+    <div class="scroll shell-body" id="workBody"></div>
+    <div class="row shell-footer">
+      <span id="workHint" role="status"></span>
+      <button class="btn-secondary" id="workDismiss" data-close>取消</button>
+      <button class="btn-primary" id="workApply">确定</button>
+    </div>
+  </dialog>
 
   <dialog id="manage" class="shell">
     <div class="row shell-title"><h2 id="manageTitle">账号与设置</h2><button class="btn-sm" data-close aria-label="关闭">×</button></div>
@@ -651,6 +710,7 @@
     window.addEventListener("DOMContentLoaded", () => setTimeout(initApp, 200));
   </script>
   <script src="overview.js"></script>
+  <script src="workspace.js"></script>
   <script src="tasks.js"></script>
 </body>
 </html>

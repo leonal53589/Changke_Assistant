@@ -175,3 +175,173 @@ class WorkbenchUI(unittest.TestCase):
             self.assertFalse(page.locator(".agenda-item").count())
             self.assertFalse(errors)
             browser.close()
+
+    def test_student_materials_models_revisions_and_delivery(self):
+        from playwright.sync_api import sync_playwright
+
+        task = dict(id="1-1", course="数据分析", title="实验四 · 样本分布", due_at="2027-01-02 20:00",
+                    version="v1", kind="homework", description="分析样本分布，将图表写入报告。",
+                    status="generated", message="", folder="work", preview="分析报告", checks=[],
+                    materials=["资料/要求.pdf"], personal=["个人材料/id/工程/统计.py"],
+                    files=["交付/id/报告.docx", "交付/id/结果.png"], course_policy="inherit",
+                    analysis=dict(steps=["计算均值", "绘制直方图"], formats=["DOCX"], missing=["缺少数据集"],
+                                  artifacts=["结果.png"]),
+                    runs=[dict(source="codex", kind="command", command="python -V", exit_code=0),
+                          dict(source="python", kind="experiment", command="python run.py", exit_code=0,
+                               verified=True, output="mean=2.5\n<b>output</b>", at="2027-01-01 12:00")])
+        tasks = [task, dict(task, id="1-2", title="统计结果", status="ready", runs=[], files=[], preview="")]
+        enrich(tasks, parse_due("2027-01-01 09:00"))
+        fixture = dict(tasks=tasks, today="2027-01-01", engine="gemini", ai_ready=True, live=False, busy=False,
+                       gemini_ready=True, gemini_model="model-a", gemini_models=[dict(id="model-a")],
+                       codex_ready=True, codex_models=[dict(id="model-b", efforts=["medium", "high"])])
+        mock = """
+        window.calls = [];
+        const task = data.tasks[0], image = "data:image/png;base64," +
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        window.pywebview = {api:{
+          get_initial_state: async () => ({is_logged_in:true, user_name:"示例",
+            courses:[{course_id:1, name:"数据分析", semester:"第一学期"}]}),
+          homework_state: async () => JSON.parse(JSON.stringify(data)),
+          homework_action: async (action,id,version,feedback) => {
+            calls.push([action,id,version,feedback]);
+            if (action === "task_ai") {
+              task.ai_override = JSON.parse(feedback);
+              task.effective_ai = {...task.ai_override, ready:true, label:"model-b · high"};
+              task.version = "v2";
+            }
+            if (action === "course_policy" || action === "auto_generate_off") {
+              const policy = action === "auto_generate_off" ? "manual" : feedback;
+              data.course_policies = {"1":policy};
+              data.tasks.forEach(t => t.course_policy = policy);
+            }
+            if (action === "select_final") {
+              task.finalized = true;
+              task.files_changed = false;
+              task.files = JSON.parse(feedback).map(i => task.files[i]);
+              task.version = "v3";
+            }
+            return {success:true};
+          },
+          homework_import: async (...args) => {calls.push(["import",...args]); return {success:true}},
+          homework_preview: async (id,version,group,i,page) => {
+            if (group === "personal") return {success:true,kind:"text",text:"<img onerror=x>"};
+            if (group === "materials") return {success:true,kind:"pdf",page,pages:2,image};
+            if (i === 1) return {success:true,kind:"image",image};
+            return {success:true,kind:"docx",blocks:[
+              {kind:"text",text:"统计分析"},{kind:"image",image},{kind:"table",rows:[["<b>均值</b>","2.5"]]}]};
+          }
+        }};
+        """
+        with sync_playwright() as pw:
+            chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("msedge")
+            browser = pw.chromium.launch(executable_path=chrome, headless=True)
+            page = browser.new_page(offline=True, viewport=dict(width=960, height=620))
+            page.set_default_timeout(4000)
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.add_init_script("window.data=" + json.dumps(fixture) + ";" + mock)
+            page.goto((Path(__file__).resolve().parents[1] / "gui/index.html").as_uri())
+            page.wait_for_selector("#agendaRows .agenda-item")
+            page.locator(".agenda-item").first.click()
+            page.click("[data-section=requirements]")
+            self.assertIn("缺少数据集", page.inner_text("#taskAnalysis"))
+            self.assertIn("绘制直方图", page.inner_text("#taskAnalysis"))
+            self.assertTrue(page.evaluate("""['#taskSections','.task-choices','#taskContent','#taskActions']
+                .every(id => document.querySelector(id).scrollWidth <= document.querySelector(id).clientWidth)"""))
+            page.click(".missing-box button")
+            self.assertIn("工程/统计.py", page.inner_text("#personalFiles"))
+            self.assertIn("跳过", page.inner_text("#personalHint"))
+            page.click("#addPersonal")
+            page.click("#addProject")
+            page.click(".remove-personal")
+            page.click("#workApply")
+            self.assertEqual(page.evaluate("calls"), [
+                ["import", "1-1", "v1", "personal"], ["import", "1-1", "v1", "project"],
+                ["remove_personal", "1-1", "v1", "0"]])
+            page.click("#personalFiles .file-view")
+            self.assertEqual(page.inner_text(".file-page pre"), "<img onerror=x>")
+            self.assertFalse(page.locator(".file-page img").count())
+            page.click("#workDismiss")
+            page.click("#taskInputs .file-view")
+            page.click(".preview-tools button:text('下一页')")
+            self.assertIn("2 / 2", page.inner_text(".preview-tools"))
+            page.click("[aria-label=放大预览]")
+            self.assertIn("120%", page.inner_text(".preview-tools"))
+            page.click("#workDismiss")
+            page.click("[data-section=runs]")
+            self.assertIn("mean=2.5", page.inner_text(".run-entry[open]"))
+            self.assertFalse(page.locator(".run-entry pre b").count())
+            page.click(".result-links button")
+            self.assertTrue(page.get_attribute(".file-page img", "src").startswith("data:image/png;"))
+            page.click("#workDismiss")
+            page.click("[data-section=files]")
+            page.locator("#taskOutputs .file-view").first.click()
+            self.assertIn("<b>均值</b>", page.inner_text(".file-page table"))
+            self.assertFalse(page.locator(".file-page b").count())
+            page.click("#workDismiss")
+            page.click("#taskBatch")
+            self.assertTrue(page.is_disabled("#manageBody input"))
+            self.assertTrue(page.is_disabled("#manageApply"))
+            page.click("#manage .shell-footer [data-close]")
+
+            page.click("#taskEdit")
+            self.assertTrue(page.is_disabled("#taskGenerate"))  # Gemini cannot read the selected PNG
+            page.click("#revisionFiles")
+            page.locator("#workBody input").last.uncheck()
+            page.click("#workApply")
+            self.assertTrue(page.is_enabled("#taskGenerate"))
+            page.fill("#taskFeedback", "修正均值")
+            page.click("#taskGenerate")
+            self.assertEqual(page.evaluate("calls.at(-1).slice(0,3)"), ["revise", "1-1", "v1"])
+            self.assertEqual(page.evaluate("JSON.parse(calls.at(-1)[3])"),
+                             dict(indices=[0], feedback="修正均值", transcribed=False))
+            page.click("#taskAI")
+            page.select_option("#overrideEngine", "codex")
+            page.select_option("#overrideModel", "model-b")
+            page.select_option("#overrideEffort", "high")
+            page.click("#workApply")
+            self.assertEqual(page.evaluate("JSON.parse(calls.at(-1)[3])"),
+                             dict(engine="codex", model="model-b", effort="high"))
+            self.assertIn("model-b", page.inner_text("#taskAI"))
+            self.assertEqual(page.evaluate("data.engine"), "gemini")
+            page.click("#coursePolicy")
+            page.check("input[name=course-policy][value=auto]")
+            self.assertIn("可能产生费用", page.inner_text("#workBody"))
+            page.click("#workApply")
+            self.assertEqual(page.evaluate("calls.at(-1)"), ["course_policy", "1-1", "v2", "auto"])
+            page.click("#engineOpen")
+            page.click("#courseToggle")
+            self.assertEqual(page.locator("#courseRows button").count(), 1)
+            self.assertEqual(page.inner_text("#courseRows button"), "自动生成")
+            page.click("#courseRows button")
+            self.assertTrue(page.is_checked("input[name=course-policy][value=auto]"))
+            page.click("#workDismiss")
+            page.click("#pauseCourses")
+            self.assertEqual(page.evaluate("calls.at(-1)[0]"), "auto_generate_off")
+            self.assertEqual(page.inner_text("#courseRows button"), "仅手动")
+            page.click("#engineClose")
+
+            page.evaluate("data.live = data.tasks[0].files_changed = true")
+            page.click("#checkReceipt")
+            self.assertTrue(page.is_hidden("#taskSubmit"))
+            page.click("[data-section=runs]")
+            self.assertIn("原版记录", page.inner_text("#taskRuns"))
+            self.assertFalse(page.locator("#taskRuns .complete").count())
+            page.click("#reviewFiles")
+            self.assertTrue(page.is_visible("#taskFiles"))
+
+            page.click("#chooseFinal")
+            checks = page.locator("#workBody input")
+            checks.last.uncheck()
+            checks.first.uncheck()
+            self.assertTrue(page.is_disabled("#workApply"))
+            checks.first.check()
+            page.click("#workApply")
+            self.assertEqual(page.evaluate("calls.at(-1)"), ["select_final", "1-1", "v2", "[0]"])
+            self.assertEqual(page.inner_text("#outputHeading"), "最终清单")
+            page.click("#addFinal")
+            page.click("#workApply")
+            self.assertEqual(page.evaluate("calls.at(-1)"), ["import", "1-1", "v3", "final"])
+            self.assertFalse(page.evaluate('calls.some(c => c[0] === "submit")'))
+            self.assertFalse(errors)
+            browser.close()

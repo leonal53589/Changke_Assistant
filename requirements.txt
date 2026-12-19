@@ -11,3 +11,4 @@ reportlab>=3.6
 Pillow>=9.0
 
 pypdf>=5.0; sys_platform == "win32"
+pypdfium2>=5.15.2; sys_platform == "win32"

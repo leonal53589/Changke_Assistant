@@ -12,7 +12,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 TAG = "v" + VERSION
 SOURCE_PREFIX = "ChangkeFetch_" + VERSION
 SOURCE = SOURCE_PREFIX + "_source.zip"
@@ -20,6 +20,7 @@ WINDOWS = f"ChangkeFetch_Setup_v{VERSION}.exe"
 DESKTOP = (
     "LICENSE", "SECURITY.md", "docs/privacy.md",
     "gui/index.html", "gui/tasks.css", "gui/tasks.js", "gui/overview.js", "gui/overview.css",
+    "gui/workspace.js", "gui/workspace.css",
     "assets/icon.ico", "assets/icon.png", "assets/changke-fetch.desktop",
     *(f"assets/icon_{n}x{n}.png" for n in (16, 32, 48, 64, 128, 256)),
     "assets/high-score-lab-report/LICENSE", "assets/high-score-lab-report/SOURCE.md",

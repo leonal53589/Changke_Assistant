@@ -15,7 +15,7 @@ const homework = (() => {
   const filters = {
     active: task => !filters.archive(task),
     generated: task => task.status === "generated",
-    attention: task => filters.active(task) && (!!task.last_error || ["blocked", "error", "uncertain"].includes(task.status)),
+    attention: task => filters.active(task) && (!!task.last_error || task.files_changed || ["blocked", "error", "uncertain"].includes(task.status)),
     archive: task => ["submitted", "inactive"].includes(task.status),
   };
   const emptyBoard = () => ({ tasks: [], busy: false, last_sync: "", ai_ready: false });
@@ -23,7 +23,9 @@ const homework = (() => {
   let filter = "active", selected = null, section = "", editing = false;
   let refreshTimer, generation = 0, sending = false, loaded = false;
   const drafts = new Map(), pending = new Map();
-  const needsText = task => !!task.has_images && ["gemini","deepseek","api"].includes(currentEngine());
+  const needsText = (task, indices = []) => ["gemini","deepseek","api"].includes(taskAI(task).engine) &&
+    (task.has_images || indices.some(i => task.scanned_files?.includes(task.files[i]) ||
+      /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i.test(task.files[i])));
   const engineSummary = () => [engines[currentEngine()], board[currentEngine()+"_model"]].filter(Boolean).join(" · ");
   const engines = { codex: "Codex CLI", deepseek: "DeepSeek API", gemini: "Gemini CLI", api: "兼容 API", off: "仅同步" };
   const running = task => board.busy && board.running_id === task.id;
@@ -35,10 +37,17 @@ const homework = (() => {
   const modelEngines = ["codex", "deepseek", "gemini"];
   const keyEngines = ["deepseek", "gemini"];
   const currentEngine = () => board.engine || (board.ai_ready ? "api" : "off");
+  const taskAI = task => task.effective_ai || {
+    engine:currentEngine(), ready:board.ai_ready, label:engineSummary(),
+  };
   const hasDraft = () => modelDrafts.has(currentEngine());
   let displayedEngine = "";
   const courseColors = ["#7c7ae4", "#3eaa95", "#ed9567", "#528dce", "#d782a1", "#a986de", "#37a4c7", "#c19b52"];
   const courseColor = new Map();
+  const workspace = studentWorkspace({
+    read:() => ({board, selected, disabled:!loaded || sending || board.busy}),
+    text, icon, formatDate, action, taskAI, engines, selectOptions, effortLabel, showSection
+  });
 
   for (const tab of document.querySelectorAll("header nav button")) {
     tab.onclick = () => {
@@ -96,7 +105,9 @@ const homework = (() => {
   }
 
   function badge(task, target) {
-    const [label, color] = running(task) ? ["生成中", "running"] : task.status === "blocked" && task.can_generate === false
+    const [label, color] = running(task) ? ["生成中", "running"] :
+      task.status === "generated" && task.files_changed ? ["文件有变动", "blocked"] :
+      task.status === "blocked" && task.can_generate === false
       ? ["仅查看", ""] : statuses[task.status] || ["待核实", "error"];
     target.className = "task-label " + color;
     target.textContent = label;
@@ -165,30 +176,10 @@ const homework = (() => {
     for (const tab of document.querySelectorAll("[data-section]")) {
       tab.setAttribute("aria-pressed", tab.dataset.section === section);
     }
-    byId("taskReport").hidden = section !== "report";
-    byId("taskRequirements").hidden = section !== "requirements";
-    byId("taskFiles").hidden = section !== "files";
+    for (const [name, id] of Object.entries({
+      report:"taskReport", requirements:"taskBrief", materials:"taskMaterials", files:"taskFiles", runs:"taskRuns",
+    })) byId(id).hidden = section !== name;
     byId("taskContent").scrollTop = 0;
-  }
-
-  function showFiles(targetId, files, fallback) {
-    const list = byId(targetId);
-    list.replaceChildren();
-    for (const relative of files) {
-      const parts = relative.split(/[\\/]/);
-      const item = text("li", parts.pop());
-      item.title = relative;
-      item.prepend(icon("M6 3h8l5 5v13H6zM14 3v6h5M9 13h7M9 17h5"));
-      if (selected.folder && parts.length) {
-        const dir = [selected.folder, ...parts].join("/");
-        const locate = text("button", "定位", "btn-secondary btn-sm");
-        locate.title = "打开文件所在目录";
-        locate.onclick = () => window.pywebview.api.open_folder(dir);
-        item.append(locate);
-      }
-      list.append(item);
-    }
-    if (!files.length) list.textContent = fallback;
   }
 
   // Keep all platform and model text inert, including links in Markdown.
@@ -222,13 +213,17 @@ const homework = (() => {
   }
 
   function showDetail(task) {
+    const sameTask = selected && task && selected.id === task.id;
     const changed = !selected || !task || selected.id !== task.id ||
       selected.version !== task.version || selected.status !== task.status;
     if (changed && byId("taskActions").contains(document.activeElement)) document.activeElement.blur();
     selected = task;
     byId("taskEmpty").hidden = !!task;
     byId("taskDetail").hidden = !task;
-    if (!task) return renderRun();
+    if (!task) {
+      workspace.reset();
+      return renderRun();
+    }
     byId("taskCourseName").textContent = task.course;
     byId("taskTitle").textContent = task.title;
     deadline(task, byId("taskDue"));
@@ -246,6 +241,9 @@ const homework = (() => {
     message.hidden = !message.textContent;
     message.className = "task-notice " + (statuses[task.status]?.[1] || "");
     byId("taskRequirements").textContent = task.description || "平台未提供文字说明，请查阅作业附件。";
+    byId("fileChange").hidden = !task.files_changed;
+    byId("fileChange").textContent = "本版文件已更改或缺失，原执行记录仅供参考。" +
+      (filters.active(task) && task.can_generate !== false ? "请在「交付文件」重新定稿，或重新生成。" : "");
     renderDocument(task.preview || "暂无报告可预览。");
     const version = byId("taskVersion");
     version.hidden = !task.model && (!task.version || !task.files.length);
@@ -257,13 +255,12 @@ const homework = (() => {
     byId("taskChecks").querySelector("ul").replaceChildren(...task.checks.map(c => text("li", c)));
     byId("taskFolder").hidden = !task.folder;
     byId("taskFolder").title = task.folder || "";
-    byId("taskSections").querySelector("span").textContent = task.files.length + task.materials.length;
-    showFiles("taskInputs", task.materials, "没有已下载的作业附件");
-    showFiles("taskOutputs", task.files, "尚未生成作业文件");
+    workspace.render(task, changed);
     if (changed) {
       byId("generationNotice").open = false;
-      showSection(task.preview || task.checks.length ? "report" :
-        !task.description && task.materials.length ? "files" : "requirements");
+      const initial = task.finalized ? "files" : task.preview || task.checks.length ? "report" :
+        !task.description && task.materials.length ? "materials" : "requirements";
+      showSection(sameTask && ["materials","files"].includes(section) ? section : initial);
       byId("taskChecks").open = task.status !== "generated";
       editing = false;
       byId("confirmTranscript").checked = false;
@@ -442,67 +439,82 @@ const homework = (() => {
 
   function canSubmit(task) {
     return task?.kind === "homework" && task.status === "generated" && task.can_generate !== false &&
-      !!task.version && !!task.files.length && !task.sync_error && !task.plan?.overdue &&
+      !!task.version && !!task.files.length && !task.files_changed && !task.sync_error && !task.plan?.overdue &&
       !["draft","submitted","unverified"].includes(task.platform_status);
   }
 
   function renderControls() {
     const disabled = !loaded || sending || board.busy;
     renderEngine(disabled);
+    workspace.policies(disabled);
     renderRun();
     const preventStart = hasDraft();
-    byId("taskAuto").disabled = disabled || (preventStart && board.auto_generate && !board.auto);
+    const auto = currentEngine() !== "off" && (board.auto_generate ||
+      Object.values(board.course_policies || {}).includes("auto"));
+    byId("taskAuto").disabled = disabled || (preventStart && auto && !board.auto);
     byId("taskAuto").checked = !!board.auto;
-    byId("taskSync").disabled = disabled || (preventStart && board.auto_generate);
+    byId("taskSync").disabled = disabled || (preventStart && auto);
     byId("homeSync").disabled = byId("taskSync").disabled;
     byId("checkReceipt").disabled = byId("historyOpen").disabled = disabled;
-    const batch = board.ai_ready && !board.auto_generate;
+    const batch = board.ai_ready || board.tasks.some(t=>t.effective_ai?.ready);
     byId("taskBatch").hidden = !batch;
     byId("taskBatch").disabled = disabled || preventStart;
     byId("taskSync").classList.toggle("busy", board.busy && byId("taskRun").hidden);
     byId("taskSync").classList.toggle("btn-primary", !batch);
     byId("taskSync").classList.toggle("btn-secondary", batch);
-    byId("taskSync").querySelector("span").textContent = board.auto_generate && board.ai_ready ? "同步并生成" : "立即同步";
+    byId("taskSync").querySelector("span").textContent = auto ? "同步并生成" : "立即同步";
+    byId("homeSync").querySelector("span").textContent = byId("taskSync").querySelector("span").textContent;
     if (!selected) return;
     const generated = selected.status === "generated";
     const editable = selected.kind === "homework" && selected.can_generate !== false &&
       ["ready", "blocked", "error", "generated"].includes(selected.status);
-    const generate = editable && board.ai_ready;
+    const ai = taskAI(selected), generate = editable && ai.ready;
+    const unsaved = preventStart && !selected.ai_override;
     if (!generate) editing = false;
     byId("taskActions").hidden = !editable;
     byId("taskFeedback").hidden = !editing || !generate;
     byId("taskEdit").hidden = !generate;
-    byId("taskEdit").textContent = editing ? "取消" : generated ? "继续修改" : "补充说明";
+    byId("taskEdit").textContent = editing ? "取消" : selected.files.length ? "继续修改" : "补充说明";
     byId("taskGenerate").hidden = !generate || (generated && !editing);
     const notice = byId("generationNotice");
     notice.hidden = byId("taskGenerate").hidden;
     const names = selected.materials.map(v=>v.split(/[\\/]/).pop());
-    notice.querySelector("summary").textContent = engines[currentEngine()] + " 将接收本题资料，可能产生费用 · 查看范围";
-    notice.querySelector("p").textContent = [selected.course + " · " + selected.title,engineSummary(),
+    const personal = selected.personal || [], revision = editing && selected.files.length;
+    const revisions = revision ? workspace.baseFiles() : [];
+    const inputs = personal.length ? "及 " + personal.length + " 份个人材料" : "";
+    notice.querySelector("summary").textContent = engines[ai.engine] + " 将接收作业资料" + inputs + "，可能产生费用 · 查看范围";
+    const namesOf = items => items.map(path=>path.split(/[\\/]/).pop()).join("、");
+    notice.querySelector("p").textContent = [selected.course + " · " + selected.title,ai.label,
       "发送作业要求、相关课件节选、补充要求、配置的署名及本题附件内容。",
       names.length ? "作业附件：" + names.join("、") : "本题无附件。",
+      personal.length ? "个人材料：" + namesOf(personal) : "",
+      revisions.length ? "参考现有文件：" + namesOf(revisions.map(i=>selected.files[i])) : "",
       selected.plan?.tags?.length ? "需核实：" + selected.plan.tags.join("、") : "",
       names.some(n => /\.doc$/i.test(n)) ? "旧版 Word 文档可能无法保留原排版，请核对模板。" : ""].filter(Boolean).join("\n");
-    const engineLabel = modelEngines.includes(board.engine) ? "用 " + engines[board.engine].split(" ")[0] + " 生成" : "生成作业";
+    const engineLabel = modelEngines.includes(ai.engine) ? "用 " + engines[ai.engine].split(" ")[0] + " 生成" : "生成作业";
     byId("taskGenerate").textContent = running(selected) ? "正在生成…" : selected.status === "ready" ? engineLabel : "重新生成";
     const showFilesAction = generated && editable && !editing;
     const direct = board.live === true && canSubmit(selected);
     byId("taskSubmit").hidden = !showFilesAction || !direct;
-    byId("goSubmit").hidden = !showFilesAction || direct;
+    byId("goSubmit").hidden = !showFilesAction || direct || !!selected.files_changed;
+    byId("reviewFiles").hidden = !showFilesAction || !selected.files_changed;
     byId("platformOpen").hidden = !byId("goSubmit").hidden;
     for (const button of byId("taskActions").querySelectorAll("button")) button.disabled = disabled;
-    const transcript = generate && needsText(selected);
+    const transcript = generate && needsText(selected, revisions);
     byId("transcriptRow").hidden = !editing || !transcript;
-    byId("taskGenerate").disabled = disabled || preventStart ||
+    workspace.controls(editable, !!revision, renderControls);
+    byId("taskGenerate").disabled = disabled || unsaved ||
       (transcript && !(editing && byId("confirmTranscript").checked && byId("taskFeedback").value.trim()));
     byId("taskFeedback").disabled = sending;
     const hint = byId("actionHint");
     hint.classList.toggle("live", showFilesAction && direct);
-    hint.textContent = preventStart && (editing || !generated) ? "请先保存或撤销 AI 设置更改。" :
+    hint.textContent = unsaved && (editing || !generated) ? "请先保存或撤销 AI 设置更改。" :
       transcript && (editing || !generated) ? "含图片或扫描件，请补充文字或切换引擎。" :
+      revision ? revisions.length ? "参考已选内容修改。" : "重新从要求和材料生成。" :
       editing ? "新版本会单独保存。" :
+      generated && selected.files_changed ? "文件有变动，请重新定稿或生成。" :
       generated ? direct ? "确认提交后会上传到畅课。" : selected.files.length + " 个文件已保存在本机。" :
-      !board.ai_ready ? "请在 AI 设置中连接生成引擎。" :
+      !ai.ready ? ai.error || "请在 AI 设置中连接生成引擎，或为本题指定模型。" :
       "生成后可预览、修改和查看文件。";
   }
 
@@ -585,19 +597,30 @@ const homework = (() => {
     actionError = "";
     renderControls();
     try {
-      const response = name.endsWith("_settings")
-        ? await window.pywebview.api.homework_action(name, byId("codexModel").value, byId("codexEffort").value, "")
-        : await window.pywebview.api.homework_action(name, task?.id || "", task?.version || "", feedback);
+      const api = window.pywebview.api;
+      const response = name === "import" ? await api.homework_import(task.id, task.version, feedback) :
+        name.endsWith("_settings") ? await api.homework_action(name, byId("codexModel").value, byId("codexEffort").value, "") :
+        await api.homework_action(name, task?.id || "", task?.version || "", feedback);
       if (current !== generation) return;
+      if (response.cancelled) return false;
       if (!response.success) {
         actionError = response.error || "操作失败，请稍后重试。";
+        workspace.error(actionError);
+        if (byId("manage").open) byId("manageHint").textContent = actionError;
+        return false;
       } else if (name === "auto_generate_on") {
         byId("modelHelp").close();
-      } else if (["generate","generate_text"].includes(name) && feedback) {
+      } else if (["generate","generate_text","revise"].includes(name) && feedback) {
         pending.set(task.id, {version:task.version, draft:drafts.get(task.id)});
       }
+      return true;
     } catch {
-      if (current === generation) actionError = "操作结果未知。请先核对最新状态，避免重复操作。";
+      if (current === generation) {
+        actionError = "操作结果未知。请先核对最新状态，避免重复操作。";
+        workspace.error(actionError);
+        if (byId("manage").open) byId("manageHint").textContent = actionError;
+      }
+      return false;
     } finally {
       if (current === generation) {
         sending = false;
@@ -615,11 +638,12 @@ const homework = (() => {
     button.onclick = () => showSection(button.dataset.section);
   }
   byId("taskFolder").onclick = () => window.pywebview.api.open_folder(selected.folder);
+  byId("reviewFiles").onclick = () => showSection("files");
   byId("taskSync").onclick = () => action("sync");
   byId("taskBatch").onclick = () => {
     const tasks = matchingTasks().filter(filters[filter])
       .filter(t => t.status === "ready" && t.kind === "homework" && t.can_generate !== false)
-      .map(t=>({...t, requiresText:needsText(t)}));
+      .map(t=>({...t, requiresText:needsText(t), effective_ai:taskAI(t)}));
     overview.batch(tasks,engineSummary(),items => action("prepare_selected",{id:items}));
   };
   byId("goSubmit").onclick = byId("platformOpen").onclick = async () => {
@@ -684,15 +708,25 @@ const homework = (() => {
   };
   byId("taskEdit").onclick = () => {
     editing = !editing;
+    byId("confirmTranscript").checked = false;
     renderControls();
     if (editing) byId("taskFeedback").focus();
   };
   byId("taskFeedback").oninput = e => {
     drafts.set(selected.id, e.target.value);
-    if (needsText(selected)) renderControls();
+    if (!byId("transcriptRow").hidden) renderControls();
   };
   byId("confirmTranscript").onchange = renderControls;
-  byId("taskGenerate").onclick = () => action(needsText(selected) ? "generate_text" : "generate", selected, editing ? byId("taskFeedback").value.trim() : "");
+  byId("taskGenerate").onclick = () => {
+    const feedback = editing ? byId("taskFeedback").value.trim() : "";
+    if (editing && selected.files.length) {
+      const indices = workspace.baseFiles();
+      return action("revise", selected, JSON.stringify({
+        feedback, indices, transcribed:needsText(selected,indices) && byId("confirmTranscript").checked
+      }));
+    }
+    return action(needsText(selected) ? "generate_text" : "generate", selected, feedback);
+  };
   byId("taskSubmit").onclick = () => {
     const task = selected;
     if (board.live !== true || !canSubmit(task) || editing || sending || board.busy) return;
@@ -725,11 +759,19 @@ const homework = (() => {
     filter = "active";
     actionError = "";
     overview.reset();
+    workspace.reset();
+    workspace.policies(true);
     drafts.clear();
     pending.clear();
-    for (const id of ["taskPreview","taskTitle","taskInputs","taskOutputs","taskList","taskRequirements","taskCourse"]) {
+    for (const id of ["taskPreview","taskTitle","taskList","taskRequirements","taskCourse","taskCourseName",
+        "taskMessage","taskVersion","lastFailure","taskDue","runProgress"]) {
       byId(id).replaceChildren();
+      byId(id).removeAttribute("title");
     }
+    delete byId("taskPreview").source;
+    byId("taskFolder").removeAttribute("title");
+    byId("generationNotice").querySelector("p").replaceChildren();
+    byId("taskChecks").querySelector("ul").replaceChildren();
     modelDrafts.clear();
     courseColor.clear();
     clearKeyInput();

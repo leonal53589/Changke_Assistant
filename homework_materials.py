@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import multiprocessing
 import os
 import re
@@ -26,6 +27,7 @@ _TEXT = set((".txt .md .rst .tex .csv .tsv .py .c .cpp .h .hpp .java .js .ts .cs
              ".glsl .vert .frag .sh").split())
 _DOCS = {".docx", ".pptx", ".doc", ".pdf"}
 _ARCHIVES = {".zip", ".rar"}
+_EXTRA_TEXT = {".log", ".ipynb"}
 
 
 def readable_courseware(name: str, size: int) -> bool:
@@ -50,7 +52,7 @@ def _pdf_worker(path: str, sender):
                 return
             output = bytearray()
             for page in pdf.pages:
-                output.extend((page.extract_text() + "\n").encode("utf-8"))
+                output.extend((page.extract_text() + "\f").encode("utf-8"))
                 if len(output) > 4 * _MIB:
                     return
             sender.send_bytes(output)
@@ -194,7 +196,159 @@ def _office_xml(source: Path | io.BytesIO, suffix: str) -> str:
         return "\n".join(lines)
 
 
+def _workbook(source: Path | io.BytesIO) -> str:
+    """Visible XLSX values only. Do not read macros, links, formulas or their caches."""
+    size = source.stat().st_size if isinstance(source, Path) else source.getbuffer().nbytes
+    if size > 8 * _MIB:
+        raise _Unavailable("表格文件超过 8 MiB")
+    with zipfile.ZipFile(source) as z:
+        members = z.infolist()
+        if (len(members) > 2048 or len({x.filename for x in members}) != len(members)
+                or sum(x.file_size for x in members) > 24 * _MIB):
+            raise _Unavailable("表格条目重复、过多或解压后超过 24 MiB")
+        parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
+
+        def xml(name, limit=12 * _MIB):
+            item = z.getinfo(name)
+            if not _safe_member(name, item, limit):
+                raise _Unavailable("表格 XML 压缩方式异常或超限")
+            root = etree.fromstring(_zip_read(z, item), parser)
+            if root.getroottree().docinfo.doctype:
+                raise _Unavailable("表格含不支持的 DTD")
+            return root
+
+        def rich_text(node):
+            # Concatenate displayed rich-text runs, excluding phonetic and extension data.
+            text = "".join(t.text or "" for t in node.xpath(
+                "./*[local-name()='t'] | ./*[local-name()='r']/*[local-name()='t']"))
+            if len(text) > 4096:
+                raise _Unavailable("表格单个字符串超过 4096 字符")
+            return text
+
+        book = xml("xl/workbook.xml", _MIB)
+        rels = xml("xl/_rels/workbook.xml.rels", _MIB)
+        targets = {}
+        for rel in rels.iterfind("{*}Relationship"):
+            target = rel.get("Target", "").removeprefix("/xl/")
+            if (rel.get("TargetMode", "Internal") == "Internal"
+                    and rel.get("Type", "").endswith("/worksheet")
+                    and re.fullmatch(r"worksheets/[A-Za-z0-9_-]+\.xml", target)):
+                targets[rel.get("Id")] = "xl/" + target
+
+        shared = []
+        if "xl/sharedStrings.xml" in z.namelist():
+            for item in xml("xl/sharedStrings.xml").iterfind("{*}si"):
+                if len(shared) >= 50000:
+                    raise _Unavailable("表格共享字符串过多")
+                shared.append(rich_text(item))
+        lines, visited = [], set()
+        cells, remaining = 0, 2 * _MIB
+        for number, sheet in enumerate(book.iterfind("{*}sheets/{*}sheet"), 1):
+            if number > 32:
+                raise _Unavailable("工作表超过 32 张")
+            if sheet.get("state", "visible") != "visible":
+                continue
+            key = next((v for k, v in sheet.attrib.items() if k.endswith("}id")), "")
+            name = targets.get(key)
+            if not name or name in visited:
+                continue
+            visited.add(name)
+            data = xml(name)
+            hidden = bytearray(16385)
+            for idx, col in enumerate(data.iterfind("{*}cols/{*}col")):
+                lo, hi = int(col.get("min", "0")), int(col.get("max", "0"))
+                if idx >= 16384 or not 1 <= lo <= hi <= 16384:
+                    raise _Unavailable("工作表列范围异常")
+                if col.get("hidden", "0") not in ("0", "false") or float(col.get("width", "1")) == 0:
+                    hidden[lo:hi + 1] = b"\1" * (hi - lo + 1)
+            fmt = data.find("{*}sheetFormatPr")
+            default_hidden = fmt is not None and fmt.get("zeroHeight", "0") not in ("0", "false")
+            first = True
+            row_number = 0
+            for row in data.iterfind("{*}sheetData/{*}row"):
+                row_number = int(row.get("r", row_number + 1))
+                if not 1 <= row_number <= 1048576:
+                    raise _Unavailable("工作表行号异常")
+                invisible = (row.get("hidden", "1" if default_hidden else "0") not in ("0", "false")
+                             or float(row.get("ht", "1")) == 0)
+                values, column = [], 0
+                for cell in row.iterfind("{*}c"):
+                    cells += 1
+                    if cells > 50000:
+                        raise _Unavailable("表格超过 50000 个单元格")
+                    if invisible:
+                        continue
+                    ref = cell.get("r")
+                    if ref:
+                        match = re.fullmatch(r"([A-Z]{1,3})[1-9][0-9]{0,6}", ref)
+                        if not match:
+                            raise _Unavailable("单元格引用异常")
+                        column = 0
+                        for char in match[1]:
+                            column = column * 26 + ord(char) - 64
+                    else:
+                        column += 1
+                        ref = f"R{row_number}C{column}"
+                    if column > 16384:
+                        raise _Unavailable("工作表列号异常")
+                    if hidden[column] or cell.find("{*}f") is not None:
+                        continue
+                    kind = cell.get("t", "n")
+                    value = cell.findtext("{*}v", "")
+                    if kind == "s":
+                        if not re.fullmatch(r"[0-9]{1,5}", value) or int(value) >= len(shared):
+                            raise _Unavailable("共享字符串索引异常")
+                        value = shared[int(value)]
+                    elif kind == "inlineStr":
+                        inline = cell.find("{*}is")
+                        value = rich_text(inline) if inline is not None else ""
+                    elif kind not in {"n", "d", "b", "str"}:
+                        continue
+                    remaining -= len(value)
+                    if remaining < 0 or len(value) > 4096:
+                        raise _Unavailable("表格内容过长，请缩小数据范围")
+                    if value.strip():
+                        values.append(ref + "=" + " ".join(value.split()))
+                if values:
+                    if first:
+                        lines.append("工作表 · " + sheet.get("name", str(number))[:128])
+                        first = False
+                    lines.append("\t".join(values))
+        return "\n".join(lines)
+
+
+def _notebook(raw: bytes) -> str:
+    """Read cell sources and plain text only. Never render or execute embedded output."""
+    def lines(value):
+        if isinstance(value, list) and all(isinstance(v, str) for v in value):
+            return "".join(value)
+        return value if isinstance(value, str) else ""
+
+    if len(raw) > 8 * _MIB:
+        raise _Unavailable("Notebook 超过 8 MiB")
+    obj = json.loads(raw)
+    cells = obj.get("cells") if isinstance(obj, dict) else None
+    if not isinstance(cells, list) or len(cells) > 5000:
+        raise _Unavailable("Notebook 单元格无效或过多")
+    result = []
+    for cell in cells:
+        if not isinstance(cell, dict) or cell.get("cell_type") not in ("markdown", "code", "raw"):
+            continue
+        result.append(lines(cell.get("source")))
+        for item in cell.get("outputs") or []:
+            if not isinstance(item, dict):
+                continue
+            data = item.get("data")
+            value = (lines(item.get("text")) if item.get("output_type") == "stream"
+                     else lines(data.get("text/plain")) if isinstance(data, dict) else "")
+            if value:
+                result.append("【已有记录，未重新运行】\n" + value)
+    return "\n".join(result)
+
+
 def _read(source: Path | io.BytesIO, suffix: str) -> str:
+    if suffix == ".xlsx":
+        return _workbook(source)
     if suffix in {".docx", ".pptx"}:
         return _office_xml(source, suffix)
     if suffix == ".doc":
@@ -208,6 +362,8 @@ def _read(source: Path | io.BytesIO, suffix: str) -> str:
                 path = source.absolute()
             return _run(["pdftotext", "-enc", "UTF-8", str(path), "-"], 4 * _MIB).decode("utf-8")
     raw = source.read_bytes() if isinstance(source, Path) else source.getvalue()
+    if suffix == ".ipynb":
+        return _notebook(raw)
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         return raw.decode("utf-16")
     if b"\x00" in raw:
@@ -363,13 +519,14 @@ def _related(courseware: Path | list[Path], query: str) -> list[tuple[Path, str]
 
 
 def build_context(materials: list[Path], courseware: Path | list[Path] | None, query: str,
-                  max_chars: int = 50000) -> tuple[str, list[str]]:
-    """Place assignment documents first, followed by matching courseware excerpts."""
+                  max_chars: int = 50000, *, personal=(), previous=(), included=None,
+                  assignment_parts=None, scanned=None) -> tuple[str, list[str]]:
+    """Track actual sources after applying the character budget, independent of file names."""
     warnings, parts = [], []
     if max_chars <= 0:
         return "", ["上下文长度为零，未读取材料"]
 
-    def collect(path: Path, label: str, prefix: str = ""):
+    def collect(path: Path, label: str, prefix: str = "", *, student=False):
         try:
             suffix = path.suffix.lower()
             if path.is_symlink() or not path.is_file():
@@ -377,9 +534,11 @@ def build_context(materials: list[Path], courseware: Path | list[Path] | None, q
             if re.fullmatch(r"正文图片_[1-9][0-9]{0,18}\.png", path.name):
                 warnings.append(f"{path.name}：图片未转成文字，请核对图片中的作业要求。")
                 return
-            if suffix not in _TEXT | _DOCS | _ARCHIVES:
+            # Workbooks require an explicit student import or selected revision.
+            workbook = student and suffix == ".xlsx"
+            if not workbook and suffix not in _TEXT | _EXTRA_TEXT | _DOCS | _ARCHIVES:
                 raise _Unavailable("暂不支持此格式")
-            limit = 4 if suffix in _TEXT else 16 if suffix == ".doc" else 256
+            limit = 8 if workbook or suffix in _EXTRA_TEXT else 4 if suffix in _TEXT else 16 if suffix == ".doc" else 256
             if path.stat().st_size > limit * _MIB:
                 raise _Unavailable(f"文件超过 {limit} MiB")
             sources = (_archive(path, warnings) if suffix in _ARCHIVES
@@ -387,16 +546,32 @@ def build_context(materials: list[Path], courseware: Path | list[Path] | None, q
             for name, text in sources:
                 text = re.sub(r"[\x00-\x08\x0b-\x1f]", "", text.replace("\r", "\n")).strip()
                 if not text:
+                    if scanned is not None and name.lower().endswith(".pdf"):
+                        scanned.add(path)
                     warnings.append(f"{name}：无可读取文字，可能需要 OCR")
                     continue
+                if workbook:
+                    text = "仅含可见单元格保存的原始值，未读取公式及其缓存结果。\n" + text
                 if len(text) > 2 * max_chars:
                     text = text[:max_chars] + text[-max_chars:]
-                parts.append((f"【{label} · {prefix}{name}】", text))
+                parts.append((f"【{label} · {prefix}{name}】", text, path))
         except Exception as exc:
             warnings.append(f"{path.name}：{_reason(exc)}")
 
     for path in sorted(materials, key=lambda p: _priority(p.name)):
         collect(path, "作业附件")
+    attachment_end = len(parts)
+    for path in previous:
+        collect(path, "本次选用的现有文件", student=True)
+    for path in personal:
+        prefix = ""
+        for parent in path.parents:
+            if parent.parent.name == "个人材料":
+                relative = path.parent.relative_to(parent)
+                if relative.parts:
+                    prefix = relative.as_posix() + "/"
+                break
+        collect(path, "本人实验材料", prefix, student=True)
     assignments = len(parts)
     if courseware:
         for path, prefix in _related(courseware, query + " " + " ".join(p.stem for p in materials)):
@@ -405,10 +580,10 @@ def build_context(materials: list[Path], courseware: Path | list[Path] | None, q
     # Reserve space for shorter files as well as the submission rules at the end.
     remaining = max_chars
     result = []
-    for i, (header, text) in enumerate(parts):
+    for i, (header, text, path) in enumerate(parts):
         group_end = assignments if i < assignments else len(parts)
         others = parts[i + 1:group_end]
-        reserve = min(remaining // 2, sum(min(1500, len(h) + len(t) + 3) for h, t in others))
+        reserve = min(remaining // 2, sum(min(1500, len(h) + len(t) + 3) for h, t, _ in others))
         available = remaining - reserve - len(header) - 1 - (2 if result else 0)
         if len(text) > available:
             warnings.append(f"{header} 超出上下文长度，仅提供节选或已略过")
@@ -420,4 +595,8 @@ def build_context(materials: list[Path], courseware: Path | list[Path] | None, q
         part = f"{header}\n{text}"
         remaining -= len(part) + (2 if result else 0)
         result.append(part)
+        if included is not None:
+            included.add(path)
+        if assignment_parts is not None and i < attachment_end:
+            assignment_parts.append(part)
     return "\n\n".join(result), warnings

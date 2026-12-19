@@ -98,6 +98,8 @@ def main():
                 directory = Path(args.dir).expanduser() if args.dir else DEFAULT_DOWNLOAD_DIR
                 flow = HomeworkWorkflow(api, api.account(), directory, progress=print)
                 state = flow.state
+                # A command-line choice applies only to this invocation.
+                flow.use_task_ai = not (args.engine or options)
             engine = "off"
             if args.generate:
                 task = flow.state["tasks"].get(args.generate)
@@ -111,6 +113,10 @@ def main():
                 import homework_gemini
                 import homework_models
                 engine = args.engine or ("codex" if options or args.test_engine else state.get("engine"))
+                if args.generate and flow.use_task_ai and task.get("ai_override"):
+                    override = task["ai_override"]
+                    engine = override["engine"]
+                    state = {**state, engine + "_model": override["model"], engine + "_effort": override["effort"]}
                 if engine is None:
                     engine = "api" if homework_ai.ai_model() else "codex"
                 model = effort = ""

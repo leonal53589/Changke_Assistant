@@ -127,6 +127,7 @@ const overview = (() => {
       if (plan.same_day>1) labels.push("同日 " + plan.same_day + " 项");
       if (plan.overdue) labels.unshift("已截止");
       else if (task.status === "error" || task.last_error) labels.unshift("需处理");
+      else if (task.files_changed) labels.unshift("文件有变动");
       else if (task.status === "generated") labels.unshift("已生成");
       else if (task.status === "uncertain") labels.unshift("待核实");
       else if (task.status === "blocked") labels.unshift("待补充");
@@ -267,15 +268,18 @@ const overview = (() => {
       ui("manageHint").textContent = "已选 " + checked + " 项 · 生成后保存在本机";
       ui("manageApply").disabled = !checked;
     };
-    body.append(el("p","仅列出当前筛选范围内待生成的任务。将向 " + model + " 发送所选任务、附件内容、相关课件与已配置的署名，并消耗额度。"));
+    body.append(el("p","仅列出当前筛选范围内待生成的作业。按每项的模型设置发送任务、附件内容、相关课件和选填的署名，可能产生费用。含个人材料的作业须单独生成。"));
     for (const t of tasks) {
       const row = el("label",undefined,"check-line"), box = el("input"), text = el("span");
       box.type = "checkbox";
-      box.disabled = t.requiresText;
+      const reason = t.personal?.length ? "含个人材料，请单独生成" :
+        !t.effective_ai.ready ? "引擎未就绪，请检查本题模型" :
+        t.requiresText ? "含图片，请逐项补充说明或更换引擎" : "";
+      box.disabled = !!reason;
       box.checked = !box.disabled;
       box.onchange = update;
-      text.append(el("b",t.title),el("small",t.course + " · " + (box.disabled ? "含图片，请逐项补充说明或更换引擎" :
-        t.materials.length ? t.materials.map(name => name.split(/[\\/]/).pop()).join("、") : "无附件")));
+      text.append(el("b",t.title),el("small",t.course + " · " + (t.effective_ai.label || model)),
+        el("small",reason || (t.materials.length ? t.materials.map(name => name.split(/[\\/]/).pop()).join("、") : "无附件")));
       row.append(box,text);
       body.append(row);
       rows.push([box,t]);
@@ -310,8 +314,8 @@ const overview = (() => {
   }
   function autoPrompt(model, execute) {
     const body = manage("开启同步后自动生成","开启并生成",execute);
-    body.append(el("p","开启后立即处理所有课程的待生成作业。以后同步时，新任务会自动发送给 " + model + "。"),
-      el("p","引擎会收到作业正文、附件内容、相关课件和选填的署名，可能产生费用。若只需处理部分作业，请取消并使用「批量生成」。"));
+    body.append(el("p","开启后将立即同步。跟随默认设置和指定自动生成的课程，会在同步时处理符合条件的作业。仅手动的课程及含个人材料的作业会跳过。"),
+      el("p","默认使用 " + model + "。指定本题模型时按本题设置处理。引擎会收到作业正文、附件内容、相关课件和选填的署名，可能产生费用。"));
   }
   const states = {new:"新文件",updated:"有更新",conflict:"同名另存",downloaded:"已下载",restricted:"未开放"};
   const enabled = item => item.allowed && item.status !== "restricted";

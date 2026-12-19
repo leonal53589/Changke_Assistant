@@ -13,10 +13,13 @@ from release import DESKTOP, ROOT, SOURCE, SOURCE_PREFIX, checksums, regular, st
 
 # Only synthetic UI fixtures reviewed for distribution. Replace a digest after review.
 SCREENSHOTS = {
-    "docs/images/board.png": "2683b8f4bb946fb9123c074e72c0af9ca45f7de970d3ca389de9becc0ce119d0",
+    "docs/images/board.png": "20aa109dd2161b4afeba71d67fd216934a15b4385ac18c2d38d1bcf2d2036cb7",
     "docs/images/deepseek.png": "7079260de2af80304c2513f501b1dbfd1da48d08b6e46aae724252e4c4898f73",
     "docs/images/download.png": "670c8b316b9d27b15cc730491fffba4084154ddb75b955ed918a5442989c551e",
     "docs/images/files.png": "6b2496b7a6cda6c7991920a2b926ac2091f3be6756e073dec5e477a2ec1a08a0",
+    "docs/images/runs.png": "4e67a966b9bd847335db2b03e9b4628890a96734b5a766181f2af5969b05718c",
+    "docs/images/policies.png": "11c10ba3cd838581998472e611697ae28d2292ceebc61628a06f2fd4d5264271",
+    "docs/images/delivery.png": "a0c6cb2c35236075e2763f1244e06984f616011ed52e1aaccd06b93463c091d9",
     "docs/images/login.png": "f712b5e97814b56c189c828e76639d6a377f66734dbf5251b92305fbe6dcc13b",
     "docs/images/overview.png": "2d8fd7c3a1c3b1ec14b99851f3c5e66488ccb4c3af68717ee2e9f0225d968532",
 }
@@ -39,7 +42,7 @@ FILES = (
     "homework_ai.py", "homework_codex.py", "homework_codex_files.py", "homework_deepseek.py",
     "homework_engines.py", "homework_gemini.py", "homework_lab.py", "homework_lms.py",
     "homework_materials.py", "homework_models.py", "homework_service.py", "homework_skill.py",
-    "homework_workflow.py",
+    "homework_workflow.py", "homework_workspace.py", "homework_preferences.py", "homework_evidence.py",
     "tests/fixtures/gemini_offline.cjs",
     "tests/test_codex_cli.py", "tests/test_codex_files.py", "tests/test_codex_service.py",
     "tests/test_core.py", "tests/test_dashboard.py", "tests/test_download_desktop.py",
@@ -47,7 +50,8 @@ FILES = (
     "tests/test_gemini_contract.py", "tests/test_homework_ai.py", "tests/test_homework_desktop.py",
     "tests/test_homework_gemini.py", "tests/test_homework_lab.py", "tests/test_homework_lms.py",
     "tests/test_homework_models.py", "tests/test_homework_workflow.py", "tests/test_materials.py",
-    "tests/test_platforms.py", "tests/test_workbench_ui.py",
+    "tests/test_platforms.py", "tests/test_workbench_ui.py", "tests/test_evidence.py",
+    "tests/test_workspace.py", "tests/test_student_flow.py",
 )
 
 # Defense in depth for accidental pastes into otherwise public files.

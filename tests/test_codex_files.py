@@ -12,6 +12,7 @@ from docx import Document
 from docx.shared import Mm
 from PIL import Image
 
+import homework_codex
 from homework_codex_files import prepare, collect
 
 
@@ -64,6 +65,59 @@ class CodexFilesTests(unittest.TestCase):
                 self.assertNotIn(str(self.root), path.read_text(encoding="utf-8"))
                 self.assertNotEqual(path.suffix, ".py")
                 self.assertNotEqual(path.name, "AGENTS.md")
+
+    def test_personal_project_paths_and_notebook_outputs_are_plain_data(self):
+        raw = self.root / "个人材料" / ("a" * 32) / "课程工程"
+        a, b = raw / "src/main.py", raw / "tests/main.py"
+        for path in (a, b):
+            path.parent.mkdir(parents=True)
+            path.write_text("print('test')", encoding="utf-8")
+        notebook = raw / "实验.ipynb"
+        notebook.write_text(json.dumps({"metadata": {"tokens": "metadata-secret"}, "cells": [
+            {"cell_type":"code", "source":["print(2)"], "outputs":[
+                {"output_type":"display_data", "data":{"text/plain":"2", "text/html":"<script>bad</script>"}}]}
+        ]}), encoding="utf-8")
+        previous = self.root / "交付" / "v1" / "main.py"
+        previous.parent.mkdir(parents=True)
+        previous.write_text("# manually edited", encoding="utf-8")
+        task = self.prepare([a, b, previous, notebook])
+        self.assertNotIn(str(self.root), str(task))
+        self.assertNotIn("a" * 32, str(task))
+        files = task["files"]
+        self.assertEqual([v["relative"] for v in files[:2]], ["课程工程/src/main.py", "课程工程/tests/main.py"])
+        self.assertEqual(files[2]["origin"], "当前版本")
+        self.assertEqual(len(set(v["path"] for v in files)), 4)
+        self.assertTrue(all(v["path"].endswith(".txt") for v in files))
+        body = (self.work / files[3]["path"]).read_text(encoding="utf-8")
+        self.assertIn("print(2)", body)
+        self.assertIn("未重新运行", body)
+        self.assertNotIn("script", body)
+        self.assertNotIn("metadata-secret", body)
+
+    @patch("homework_codex._run")
+    def test_required_copy_failure_stops_before_agent(self, run):
+        for name in ("无文字.pdf", "格式错误.png", "空白.ipynb", "错误编码.py", "空白.txt"):
+            path = self.root / name
+            path.write_bytes(b" \r\n" if path.suffix == ".txt" else b"\xff\xff")
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                homework_codex.generate(title="计算", course="数据处理", description="任务", context="",
+                                        materials=[path], required_data={path}, output=self.output)
+        run.assert_not_called()
+
+    def test_required_copy_gets_priority_over_optional_data(self):
+        files = []
+        for index in range(32):
+            path = self.root / f"{index}.txt"
+            path.write_bytes(b"optional")
+            files.append(path)
+        image = self.root / "实验截图.png"
+        Image.new("RGB", (8, 8)).save(image)
+        prepare(self.work, title="计算", course="数据处理", description="任务", context="", feedback="",
+                materials=[*files, image], required_data={image})
+        task = json.loads((self.work / "input/task.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(task["files"]), 32)
+        self.assertEqual(task["files"][0]["name"], image.name)
+        self.assertTrue((self.work / task["files"][0]["path"]).is_file())
 
     def test_text_reports_and_nested_zip_only_include_listed_files(self):
         self.prepare()

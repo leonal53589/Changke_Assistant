@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 import webview
 
+import homework_workspace as workspace
 from auth import get_authenticated_session, load_session_from_file, verify_session
 from config import AUTH_STATE_FILE, BASE_URL, DEFAULT_DOWNLOAD_DIR
 from dashboard import Reminders, calendar_bytes, diagnostics, enrich
@@ -155,7 +156,49 @@ class JSApi:
     def homework_action(self, action, task_id, version, feedback):
         if not self._homework:
             return {"success": False, "error": "请先登录。"}
+        if action == "import_files":
+            return {"success": False, "error": "请通过系统文件选择器导入。"}
         return self._homework.action(action, task_id, version, feedback)
+
+    def homework_import(self, task_id, version, kind):
+        """Only the native dialog can grant access to files outside an assignment."""
+        service = self._homework
+        if not service or not self._window:
+            return {"success": False, "error": "请先在桌面端登录。"}
+        if kind not in ("personal", "project", "final"):
+            return {"success": False, "error": "请选择有效的导入类型。"}
+        try:
+            workspace.current_task(service.workflow, task_id, version)
+            folder = kind == "project"
+            if hasattr(webview, "FileDialog"):
+                dialog = webview.FileDialog.FOLDER if folder else webview.FileDialog.OPEN
+            else:
+                dialog = webview.FOLDER_DIALOG if folder else webview.OPEN_DIALOG
+            result = self._window.create_file_dialog(dialog, allow_multiple=not folder)
+            if not result:
+                return {"success": False, "cancelled": True}
+            if service is not self._homework:
+                return {"success": False, "error": "登录账号已变化，请重新选择。"}
+            workspace.current_task(service.workflow, task_id, version)
+            paths = (result,) if isinstance(result, str) else result
+            selection = workspace.WorkspaceImport(kind, tuple(Path(p) for p in paths))
+            return service.action("import_files", task_id, version, selection)
+        except Exception:
+            return {"success": False, "error": "导入未完成，请刷新作业后重新选择。"}
+
+    def homework_preview(self, task_id, version, group, index, page=1):
+        service = self._homework
+        if not service:
+            return {"success": False, "error": "请先登录。"}
+        try:
+            task = workspace.current_task(service.workflow, task_id, version)
+            data = workspace.preview(service.workflow.root, task, group, index, page)
+            if service is not self._homework:
+                return {"success": False, "error": "登录账号已变化，请重新选择。"}
+            workspace.current_task(service.workflow, task_id, version)
+            return data
+        except Exception:
+            return {"success": False, "error": "无法预览，文件可能已变化、格式不支持或超出预览限制。请定位原件。"}
 
     def set_deepseek_key(self, value):
         if not self._homework:

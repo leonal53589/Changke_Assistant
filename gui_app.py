@@ -72,6 +72,9 @@ def _check_runtime(base: Path):
         canvas.save()
         if "Changke PDF" not in _read(pdf, ".pdf"):
             raise RuntimeError("无法读取 PDF 正文。")
+        from homework_workspace import _pdf
+        if not _pdf(pdf.read_bytes(), 1).get("image"):
+            raise RuntimeError("内置 PDF 页面预览不可用。")
         docx.Document().save(Path(tmp) / "报告.docx")
     print("本地运行依赖检查通过。")
 

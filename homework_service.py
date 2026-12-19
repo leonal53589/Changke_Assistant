@@ -6,17 +6,21 @@ import homework_ai
 import homework_codex
 import homework_deepseek
 import homework_engines
+import homework_evidence
 import homework_gemini
 import homework_models
+import homework_preferences as preferences
+import homework_workspace as workspace
 from config import DEFAULT_DOWNLOAD_DIR
 from homework_lms import HomeworkLMS
 from homework_workflow import HomeworkWorkflow, message, validate_selection, validate_submission
 
 
 _SYNC = {"sync", "prepare", "auto_on", "auto_generate_on"}
-_SINGLE = {"generate", "generate_text"}
+_SINGLE = {"generate", "generate_text", "revise"}
+_LOCAL = workspace.ACTIONS | {"course_policy", "task_ai"}
 _GENERATE = _SINGLE | {"prepare", "prepare_selected", "auto_generate_on"}
-_ACTIONS = _SYNC | _GENERATE | {
+_ACTIONS = _SYNC | _GENERATE | _LOCAL | {
     "detect", "engine_codex", "engine_api", "engine_off", "auto_generate_off",
     "auto_off", "submit", "cancel", "codex_settings", "test_engine",
     "engine_deepseek", "engine_gemini", "deepseek_settings", "gemini_settings", "reconcile", "restore",
@@ -38,6 +42,8 @@ class HomeworkService:
         self._codex = self._detect()
         self._gemini = self._detect_gemini()
         self._test_result = ""
+        self._file_cache = {}
+        self.workflow.desktop_settings = self._settings
 
     def _detect_gemini(self):
         try:
@@ -167,15 +173,23 @@ class HomeworkService:
                     codex_model=chosen, codex_effort=effort,
                     codex_models=deepcopy(models), codex_models_note=note,
                     auto_generate=engine != "off" and data.get("auto_generate") is True,
+                    course_policies=data.get("course_policies", {}),
                     test_result=self._test_result, **extra)
 
     def state(self):
         with self._lock:
             data = self.workflow.read()
+            settings = self._settings(data)
             tasks = sorted(data["tasks"].values(), key=lambda t: t["due_at"] or "9999")
             for task in tasks:
                 task.setdefault("course_id", int(task["id"].split("-")[0]))
                 task.setdefault("last_error", "")
+                task.setdefault("ai_override", None)
+                task["course_policy"] = preferences.policy(data, task)
+                task["effective_ai"] = preferences.effective(task, settings)
+                task["files_changed"] = workspace.files_changed(self.workflow.root, task, self._file_cache)
+                task["analysis"] = homework_evidence.analyze(task)
+                task.pop("requirements_text", None)
                 task.setdefault("has_images", homework_engines.has_images(task["materials"], task["description"]))
                 task.setdefault("platform_status", "submitted" if task["status"] == "submitted" else "unknown")
                 task["history"] = [{k: row.get(k) for k in ("version", "updated_at", "model", "files", "status")}
@@ -188,7 +202,7 @@ class HomeworkService:
                         error=self._error, root=str(self.workflow.root),
                         last_sync=data["last_sync"], auto=data["auto"], live=self.workflow.live,
                         can_cancel=self._can_cancel and not stopping, running_id=task_id,
-                        queue_index=index, queue_total=total, **self._settings(data),
+                        queue_index=index, queue_total=total, **settings,
                         progress="正在停止生成…" if stopping else self._status)
 
     def action(self, action, task_id="", version="", feedback=""):
@@ -211,7 +225,8 @@ class HomeworkService:
                 except ValueError as exc:
                     return {"success": False, "error": str(exc)}
                 task_id = dict(task_id)
-            elif not all(isinstance(v, str) for v in (task_id, version, feedback)):
+            elif (not isinstance(task_id, str) or not isinstance(version, str)
+                  or not isinstance(feedback, workspace.WorkspaceImport if action == "import_files" else str)):
                 return {"success": False, "error": "无效的任务参数。"}
             if action == "submit":
                 try:
@@ -222,6 +237,19 @@ class HomeworkService:
                 return {"success": False, "error": "请填写已核对的图片转录内容。"}
             settings = self._settings(data)
             engine = settings["engine"]
+            if action in _LOCAL or action == "revise":
+                task = data["tasks"].get(task_id)
+                if not task or not version or task["version"] != version:
+                    return {"success": False, "error": "作业版本已变化，请刷新后再试。"}
+                try:
+                    if action == "task_ai":
+                        preferences.choice(preferences.parse_options(feedback, 1024), settings["codex_models"])
+                    elif action == "revise":
+                        preferences.revision(feedback, len(task["files"]))
+                    elif action == "course_policy" and feedback == "auto" and engine == "off":
+                        raise ValueError("请先选择生成引擎。")
+                except ValueError as exc:
+                    return {"success": False, "error": str(exc)}
             if action.endswith("_settings"):
                 # For this RPC the two string arguments are the model and reasoning effort.
                 try:
@@ -232,7 +260,12 @@ class HomeworkService:
                         task_id, version = homework_engines.validate(provider, task_id, version)
                 except ValueError as exc:
                     return {"success": False, "error": message(exc)}
-            if action in _GENERATE | {"test_engine"} and not settings["ai_ready"]:
+            if action in _SINGLE or action == "prepare_selected":
+                for key in (task_id if action == "prepare_selected" else [task_id]):
+                    profile = preferences.effective(data["tasks"].get(key, {}), settings)
+                    if not profile["ready"]:
+                        return {"success": False, "error": profile["error"]}
+            elif action in _GENERATE | {"test_engine"} and not settings["ai_ready"]:
                 reason = {"off": "请先选择生成引擎。", "api": "请先检查 API 地址和模型配置。",
                           "codex": settings["codex_models_note"] if settings["codex_ready"] else settings["codex_status"]}
                 if engine in homework_engines.NAMES:
@@ -241,8 +274,15 @@ class HomeworkService:
                 return {"success": False, "error": reason.get(engine) or "请检查设置。"}
             if action.startswith("engine_") or action.endswith("_settings") or action in ("detect", "test_engine"):
                 self._test_result = ""
-            prepare = settings["ai_ready"] and (action in _GENERATE or settings["auto_generate"])
-            self._can_cancel = (prepare and action in _SYNC | _GENERATE) or (
+            # Recheck the persisted course rules under the writer lock, even if there
+            # were no explicit course settings when the user requested this sync.
+            prepare = action in _GENERATE
+            if action in {"sync", "auto_on"} and engine != "off":
+                has_engine = settings["ai_ready"] or any(t.get("ai_override") for t in data["tasks"].values())
+                enabled = settings["auto_generate"] or "auto" in settings["course_policies"].values()
+                prepare = bool(has_engine and enabled)
+            policy_sync = prepare and action in _SYNC - {"prepare"}
+            self._can_cancel = prepare or (
                 action == "test_engine" and engine in ("gemini", "codex"))
             self.workflow.cancel.clear()
             self._busy = True
@@ -253,12 +293,12 @@ class HomeworkService:
             self._error = ""
             if action in _SINGLE:
                 self._current = task_id, 1, 1
-            args = action, task_id, version, feedback, engine, prepare
+            args = action, task_id, version, feedback, engine, prepare, policy_sync
             self._worker = threading.Thread(target=self._work, args=args, daemon=True)
             self._worker.start()
         return {"success": True}
 
-    def _work(self, action, task_id, version, feedback, engine, prepare):
+    def _work(self, action, task_id, version, feedback, engine, prepare, policy_sync=False):
         try:
             if action == "detect":
                 detected = self._detect()
@@ -273,13 +313,13 @@ class HomeworkService:
                     self._test_result = result
             elif action.endswith("_settings"):
                 self.workflow.run(action, task_id, version)
-            elif action in _SINGLE | {"submit", "reconcile", "restore", "prepare_selected"}:
+            elif action in _SINGLE | _LOCAL | {"submit", "reconcile", "restore", "prepare_selected"}:
                 self.workflow.run(action, task_id, version, feedback, engine=engine)
             else:
                 if action not in ("prepare", "sync"):
                     self.workflow.run(action, engine=engine)
                 if action in _SYNC and not self._closed.is_set():
-                    self.workflow.run("sync", prepare=prepare, engine=engine)
+                    self.workflow.run("auto_sync" if policy_sync else "sync", prepare=prepare, engine=engine)
         except Exception as exc:
             with self._lock:
                 self._error = message(exc)

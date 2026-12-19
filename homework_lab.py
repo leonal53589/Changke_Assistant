@@ -1,5 +1,6 @@
 """Optional, single-shot Python lab runner. Never run generated code on the host."""
 import base64
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -30,32 +31,75 @@ exec(compile(task["source"], "lab.py", "exec"), {"__name__": "__main__", "__file
 """
 
 
-def lab_inputs(materials: list[Path]) -> dict[str, bytes]:
-    """Only assignment data or bounded ZIP members. The model cannot request host paths."""
-    files = {}
+def input_origin(path: Path) -> tuple[str, str]:
+    """Describe the source without exposing absolute paths or account IDs."""
+    for folder in path.parents:
+        if folder.name == "个人材料":
+            parts = path.relative_to(folder).parts
+            if len(parts) >= 2 and re.fullmatch(r"[0-9a-f]{32}", parts[0]):
+                return "个人材料", "/".join(parts[1:])
+    if path.parent.parent.name == "交付":
+        return "当前版本", path.name
+    return "作业附件", path.name
+
+
+def lab_inputs(materials: list[Path], *, sources=None) -> dict[str, bytes]:
+    """Only bounded data copies. Avoid confusing a same-name example with observations."""
+    def allowed(path):
+        # Personal spreadsheets contribute visible text only. Never give an experiment
+        # the raw workbook, including hidden sheets, comments or document metadata.
+        return _DATA if input_origin(path)[0] == "作业附件" else _DATA - {".xlsx"}
+
+    entries = []
     remaining = _MAX_DATA
-    for path in materials:
-        if (path.suffix.lower() not in _DATA or path.name.startswith(".")
-                or not path.name.isprintable() or "\\" in path.name or path.name in files
-                or path.is_symlink() or not path.is_file() or path.stat().st_size > remaining):
+    direct = [path for path in materials if path.suffix.lower() in allowed(path) and not path.name.startswith(".")
+              and path.name.isprintable() and "\\" not in path.name and not path.is_symlink() and path.is_file()]
+    for path in direct:
+        if not remaining or len(entries) >= 16:
+            break
+        if path.stat().st_size > remaining:
             continue
         with path.open("rb") as fp:
             data = fp.read(remaining + 1)
         if len(data) <= remaining:
-            files[path.name] = data
+            entries.append((path.name, data, path))
             remaining -= len(data)
-            if not remaining or len(files) >= 16:
-                return files
+    selected = Counter(path.name.casefold() for path in direct)
+    loaded = Counter(name.casefold() for name, _, _ in entries)
+    if any(count > 1 and loaded[name] != count for name, count in selected.items()):
+        raise ValueError("同名数据无法全部加入隔离实验，尚未调用模型。请减少输入，最多 16 份、合计 8 MiB。")
     for path in materials:
+        if not remaining or len(entries) >= 16:
+            break
         if path.suffix.lower() != ".zip":
             continue
-        for name, data in archive_data(path, _DATA, remaining).items():
-            if name in files or name.startswith("."):
+        for name, data in archive_data(path, allowed(path), remaining).items():
+            if name.startswith("."):
                 continue
-            files[name] = data
+            entries.append((name, data, path))
             remaining -= len(data)
-            if not remaining or len(files) >= 16:
-                return files
+            if not remaining or len(entries) >= 16:
+                break
+
+    counts = Counter(name.casefold() for name, _, _ in entries)
+    reserved = set(counts)
+    files = {}
+    serial = 0
+    for name, data, path in entries:
+        alias = name
+        if counts[name.casefold()] > 1:
+            # Rename every ambiguous entry, including the first one, so the
+            # original name cannot accidentally resolve to an instructor sample.
+            while alias.casefold() in reserved:
+                serial += 1
+                alias = f"input-{serial:02}{Path(name).suffix}"
+            reserved.add(alias.casefold())
+        files[alias] = data
+        if sources is not None:
+            origin, relative = input_origin(path)
+            if path.suffix.lower() == ".zip":
+                relative += "/" + name
+            sources[alias] = f"{origin} · {relative}"
     return files
 
 
@@ -79,8 +123,8 @@ def _capture(process) -> tuple[int, bytes, bytes]:
 
 def run_lab(source: str, files: dict[str, bytes]) -> dict:
     """Use only a preloaded, trusted local image. Failure leaves the experiment incomplete."""
-    def failure(reason):
-        return {"ok": False, "stdout": "", "error": reason}
+    def failure(reason, *, attempted=False, code=None):
+        return {"ok": False, "stdout": "", "error": reason, "attempted": attempted, "exit_code": code}
 
     image = os.getenv("CHANGKE_LAB_IMAGE", "").strip()
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/@:-]{0,254}", image):
@@ -120,18 +164,19 @@ def run_lab(source: str, files: dict[str, bytes]) -> dict:
                                   env=env) as process:
                 code, stdout, stderr = _capture(process)
             if max(len(stdout), len(stderr)) > _MAX_OUTPUT:
-                return failure("实验日志超过 16 KiB，已中止，请精简输出")
+                return failure("实验日志超过 16 KiB，已中止，请精简输出", attempted=True, code=code)
             if code in (125, 126, 127):
-                return failure("容器未能启动，请检查本地镜像、权限和 python3")
+                return failure("容器未能启动，请检查本地镜像、权限和 python3", code=code)
             out = stdout.decode(errors="replace").strip()
             err = stderr.decode(errors="replace").strip()
             if code:
                 err = f"实验退出码 {code}。{err}"
             elif not out:
                 err = f"未产生标准输出，无法核对实验结果。{err}"
-            return {"ok": code == 0 and bool(out), "stdout": out, "error": err}
+            return {"ok": code == 0 and bool(out), "stdout": out, "error": err,
+                    "attempted": True, "exit_code": code}
         except subprocess.TimeoutExpired:
-            return failure("实验超过 30 秒，已中止")
+            return failure("实验超过 30 秒，已中止", attempted=True)
         except OSError:
             return failure("无法启动本机容器运行时")
         finally:

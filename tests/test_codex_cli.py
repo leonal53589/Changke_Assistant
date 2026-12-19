@@ -54,7 +54,7 @@ manifest = {"complete":True, "checks":["程序输出为 4"], "zip":"",
             "files":[{"name":"demo.py", "source":"demo.py", "format":"text"}]}
 Path("result/demo.py").write_text("print(2 + 2)")
 emit("item.completed",item={"type":"command_execution", "command":"echo CHANGKE_CHECK && python3 demo.py",
-                            "aggregated_output":"CHANGKE_CHECK\\n4", "exit_code":0})
+                            "aggregated_output":"CHANGKE_CHECK\n4", "exit_code":0})
 emit("item.completed",item={"type":"agent_message","text":json.dumps(manifest)})
 emit("turn.completed", usage={"input_tokens":1234, "output_tokens":567})
 """
@@ -90,6 +90,8 @@ class CliTests(unittest.TestCase):
         self.assertIn("print(2 + 2)", result["preview"])
         self.assertTrue(any("已执行" in p for p in progress))
         self.assertTrue(any("返回 0" in check for check in result["checks"]))
+        self.assertEqual(result["runs"][-1]["output"], "4")
+        self.assertTrue(result["runs"][-1]["verified"])
         self.assertIn("输入 1,234 / 输出 567 tokens", result["checks"][0])
 
     def test_explicit_default_overrides_env(self):
@@ -217,11 +219,13 @@ class EventTests(unittest.TestCase):
 
 
 class SingleJobTests(unittest.TestCase):
-    def invoke(self, *args):
+    def invoke(self, *args, override=None):
         flow = Mock()
         flow.state = {"engine":"off", "tasks":{
             "123-456":{"id":"123-456", "version":"v1", "course":"测试", "title":"实验",
                        "status":"ready", "message":""}}}
+        if override:
+            flow.state["tasks"]["123-456"]["ai_override"] = override
         with (patch.object(sys, "argv", ["main.py", *args]), patch("builtins.print"),
               patch("main.get_authenticated_session"), patch("homework_lms.HomeworkLMS"),
               patch("homework_workflow.HomeworkWorkflow", return_value=flow),
@@ -229,6 +233,16 @@ class SingleJobTests(unittest.TestCase):
               patch("homework_models.catalog", return_value=([{"id":"demo", "efforts":["medium"]}], ""))):
             main()
         return flow
+
+    def test_single_task_inherits_desktop_choice_unless_cli_explicitly_overrides_it(self):
+        saved = dict(engine="codex", model="demo", effort="medium")
+        flow = self.invoke("--generate", "123-456", override=saved)
+        self.assertTrue(flow.use_task_ai)
+        self.assertEqual(flow.codex_override, ("demo", "medium"))
+        flow = self.invoke("--generate", "123-456", "--model", "demo", override=saved)
+        self.assertFalse(flow.use_task_ai)
+        self.assertEqual(flow.codex_override, ("demo", ""))
+        self.assertEqual(flow.state["tasks"]["123-456"]["ai_override"], saved)
 
     def test_single_task_and_override_do_not_trigger_batch_or_change_defaults(self):
         flow = self.invoke("--generate", "123-456", "--model", "demo", "--effort", "mid",

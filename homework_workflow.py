@@ -18,7 +18,10 @@ import homework_ai
 import homework_codex
 import homework_models
 import homework_engines
+import homework_evidence
+import homework_preferences as preferences
 import homework_skill
+import homework_workspace as workspace
 from downloader import ManifestManager
 from homework_lms import CST, Assignment, HomeworkLMS, LiveSubmission, delivery_limit, fingerprint, number
 from homework_materials import build_context, readable_courseware
@@ -71,7 +74,8 @@ def _task(a: Assignment, folder: Path) -> dict:
                 description=a.description, folder=str(folder), revision=a.revision, materials=[],
                 content_revision=a.content_revision, history=[], last_error="", platform_status="unknown",
                 has_images=homework_engines.has_images([f.name for f in a.attachments], a.description),
-                files=[], checks=[], preview="", status="pending", message="", version=uuid.uuid4().hex,
+                files=[], checks=[], runs=[], personal=[], finalized=False,
+                preview="", status="pending", message="", version=uuid.uuid4().hex,
                 can_generate=not a.restriction(), updated_at=now())
 
 
@@ -80,6 +84,8 @@ def validate_selection(selection, tasks):
         raise ValueError("请选择至少一项待生成作业。")
     for key, version in selection.items():
         task = tasks.get(key)
+        if task and task.get("personal"):
+            raise ValueError("已附个人材料的作业请单独启动生成。")
         if (not task or task["status"] != "ready" or not task["can_generate"] or not version
                 or version != task["version"]):
             raise ValueError("所选作业已变化或不可生成，请刷新后重新选择。")
@@ -97,14 +103,21 @@ def validate_submission(live, task, version):
         raise ValueError("最近同步未成功，请先同步最新要求。")
 
 
-def _history(task):
+def _history(task, root):
     """Keep recoverable versions of the same assignment, never duplicate their histories."""
     versions = task.get("history", [])
     if not task["files"] or task["status"] != "generated":
         return versions
-    entry = {k: task[k] for k in ("version", "updated_at", "model", "engine", "skill", "status",
+    entry = {k: task[k] for k in ("version", "updated_at", "model", "engine", "skill", "status", "runs", "finalized",
                                   "files", "hashes", "preview", "checks", "inputs", "content_revision")
              if k in task}
+    if workspace.files_changed(root, task):
+        try:
+            # Preserve the actual edited version and never attach old experiment results to it.
+            entry.update(workspace.snapshot_edits(root, task))
+        except (ValueError, OSError):
+            # Missing, unsafe or excessive files cannot form a recoverable version.
+            return versions
     return [entry, *versions][:5]
 
 
@@ -127,22 +140,6 @@ def _returned(row):
     return (row.get("is_returned") is True or bool(row.get("returned_at"))
             or row.get("is_withdrawn") is True or row.get("is_rejected") is True
             or str(row.get("status", "")).lower() in ("returned", "withdrawn", "rejected", "revoked"))
-
-
-def _scanned_pdf(materials, courseware, notes):
-    """OCR warnings include a basename, possibly a member of an assignment archive."""
-    suffix = "：无可读取文字，可能需要 OCR"
-    for note in notes:
-        name = note.removesuffix(suffix)
-        if name == note or not name.lower().endswith(".pdf"):
-            continue
-        sources = [p for p in materials if p.name == name.split("/", 1)[0]]
-        if not sources:
-            continue
-        # A slide deck and assignment can share a name. Only re-read on this collision.
-        if not any(p.name == name for p in courseware) or note in build_context(sources, None, "")[1]:
-            return True
-    return False
 
 
 def _paths(folder: Path, relative: list[str]) -> list[Path]:
@@ -205,6 +202,8 @@ class HomeworkWorkflow:
         self.live = live is True
         self.codex_override = codex_override
         self.engine_override = None
+        self.desktop_settings = None  # Supplied by the desktop service for live model availability.
+        self.use_task_ai = True
         self.deepseek_key = None  # Never serialize or put in a child process environment.
         self.gemini_key = None
         self._course_snapshots = {}
@@ -219,6 +218,9 @@ class HomeworkWorkflow:
         # Normalize in memory. The next locked write persists this migration without
         # modifying files, version IDs, submission receipts or interrupted jobs.
         for task in data["tasks"].values():
+            task.setdefault("personal", [])
+            task.setdefault("runs", [])
+            task.setdefault("finalized", False)
             for item in (task, *task.get("history", [])):
                 item.pop("approved_at", None)
                 if item.get("status") in ("review", "simulated"):
@@ -258,7 +260,9 @@ class HomeworkWorkflow:
             with self.lock:
                 self.state = self.read()
                 self._recover_generation()
-                if action == "codex_settings":
+                if action in ("task_ai", "course_policy", "import_files", "remove_personal", "select_final"):
+                    self._local(action, task_id, version, feedback)
+                elif action == "codex_settings":
                     model, effort = homework_models.validate(task_id, version)
                     self.state.update(codex_model=model, codex_effort=effort)
                 elif action in ("deepseek_settings", "gemini_settings"):
@@ -266,9 +270,12 @@ class HomeworkWorkflow:
                     model, effort = homework_engines.validate(provider, task_id, version)
                     self.state.update({provider + "_model": model, provider + "_effort": effort})
                 elif action in ("engine_codex", "engine_api", "engine_off", "engine_deepseek", "engine_gemini"):
-                    self.state.update(engine=action.removeprefix("engine_"), auto_generate=False)
+                    self.state.update(engine=action.removeprefix("engine_"))
+                    preferences.pause_automatic(self.state)
                 elif action in ("auto_generate_on", "auto_generate_off"):
                     self.state.update(engine=engine, auto_generate=action == "auto_generate_on")
+                    if action == "auto_generate_off":
+                        preferences.pause_automatic(self.state)
                 elif action in ("auto_on", "auto_off"):
                     self.state.update(auto=action == "auto_on")
                 else:
@@ -277,26 +284,49 @@ class HomeworkWorkflow:
                     except (homework_codex.Cancelled, homework_models.EngineUnavailable):
                         # The batch can resume from the last committed version.
                         # In particular, an expired login must not invalidate prior results.
-                        self.state["auto_generate"] = False
+                        preferences.pause_automatic(self.state)
                         _save(self.index, self.state)
                         raise
                 _save(self.index, self.state)
         except Timeout:
             raise RuntimeError("其他窗口正在处理待办，请稍后再试。") from None
 
+    def _local(self, action, task_id, version, feedback):
+        """Local-only edits use the account writer lock, even when the network is unavailable."""
+        task = self.state["tasks"].get(task_id)
+        if not task or not version or version != task["version"]:
+            raise ValueError("作业版本已变化，请刷新后再试。")
+        if action == "course_policy":
+            if feedback not in ("inherit", "manual", "auto"):
+                raise ValueError("请选择有效的课程策略。")
+            if feedback == "auto" and self.state.get("engine") == "off":
+                raise ValueError("请先在 AI 设置中启用生成引擎。")
+            course = preferences.course_key(task)
+            policies = self.state.setdefault("course_policies", {})
+            if feedback == "inherit":
+                policies.pop(course, None)
+            else:
+                policies[course] = feedback
+        elif action == "task_ai":
+            catalog = self.desktop_settings(self.state)["codex_models"] if self.desktop_settings else None
+            task["ai_override"] = preferences.choice(preferences.parse_options(feedback, 1024), catalog)
+            task["version"] = uuid.uuid4().hex
+        else:
+            self.state["tasks"][task_id] = workspace.apply(self.root, task, action, feedback)
+
     def _run_job(self, action, task_id, version, feedback, prepare, engine):
         if action == "submit":
             validate_submission(self.live, self.state["tasks"].get(task_id), version)
-        elif action not in ("sync", "prepare_selected", "restore", "reconcile", "generate", "generate_text"):
+        elif action not in ("sync", "auto_sync", "prepare_selected", "restore", "reconcile", "generate", "generate_text", "revise"):
             raise ValueError("未识别的待办操作。")
         if self.lms.account() != self.account:
             raise PermissionError("登录账号已变化，请重新登录。")
-        if action in ("sync", "prepare_selected"):
+        if action in ("sync", "auto_sync", "prepare_selected"):
             selection = None
             if action == "prepare_selected":
                 selection = task_id
                 validate_selection(selection, self.state["tasks"])
-            self._sync(prepare, engine, selection)
+            self._sync(prepare, engine, selection, automatic=action == "auto_sync")
             self._check_cancel()
             return
         task = self.state["tasks"].get(task_id)
@@ -308,15 +338,22 @@ class HomeworkWorkflow:
             self._restore(task, feedback)
         elif action == "submit":
             self._submit(task)
-        elif action in ("generate", "generate_text"):
+        elif action in ("generate", "generate_text", "revise"):
             if not task["can_generate"] or task["status"] not in ("ready", "blocked", "error", "generated"):
                 raise ValueError("该作业当前无法重新生成。")
-            if engine not in homework_engines.ENGINES or (engine == "api" and not homework_ai.ai_model()):
+            if not (self.use_task_ai and task.get("ai_override")) and (
+                    engine not in homework_engines.ENGINES or (engine == "api" and not homework_ai.ai_model())):
                 raise ValueError("请先配置生成引擎。")
+            transcribed = action == "generate_text"
+            indices = []
+            if action == "revise":
+                indices, feedback, transcribed = preferences.revision(feedback, len(task["files"]))
+            elif feedback.strip():
+                indices = list(range(len(task["files"])))
             self._check_cancel()
             a = self._refresh(task)
             self._prepare(a, {}, True, engine, feedback=feedback.strip(), force=True,
-                          transcribed=action == "generate_text")
+                          transcribed=transcribed, indices=indices)
 
     def _refresh(self, task) -> Assignment:
         current = next((t for t in self.lms.todos() if t.id == task["id"]), None)
@@ -336,13 +373,15 @@ class HomeworkWorkflow:
                 prior.get("content_revision") != task.get("content_revision") or _input_hashes(prior) != _input_hashes(task)):
             raise ValueError("历史版本与当前要求不匹配，请重新生成。")
         a = self._refresh(task)
-        recovered = dict(task, **prior)
+        recovered = dict(task, runs=[], finalized=False)
+        recovered.update(prior)
         recovered["inputs"] = task["inputs"]  # Identical originals may have been re-fetched beside an edit.
         _verified_files(self.root / a.id, recovered)
-        issues = delivery_issues(a.instructions, [Path(f) for f in recovered["files"]])
+        issues = delivery_issues(a.instructions + "\n" + task.get("requirements_text", ""),
+                                 [Path(f) for f in recovered["files"]])
         if issues:
             raise ValueError(issues[0])
-        recovered.update(history=[v for v in _history(task) if v["version"] != version],
+        recovered.update(history=[v for v in _history(task, self.root) if v["version"] != version],
                          version=uuid.uuid4().hex, last_error="")
         self._store(recovered, "generated", "已恢复所选版本，可查看或继续修改。")
 
@@ -397,7 +436,7 @@ class HomeworkWorkflow:
         else:
             self._store(task, task["status"], note)
 
-    def _sync(self, prepare, engine, selection=None):
+    def _sync(self, prepare, engine, selection=None, *, automatic=False):
         self._course_snapshots = {}
         self._check_cancel()
         self.progress("正在读取畅课待办")
@@ -455,8 +494,21 @@ class HomeworkWorkflow:
         self._record_updates(active, queue)
         self.state["last_sync"] = now()
         _save(self.index, self.state)
-        pending = [a for a in queue if tasks[a.id]["status"] == "ready" and
-                   (selection is None or selection.get(a.id) == tasks[a.id]["version"])]
+        pending = []
+        for a in queue:
+            task = tasks[a.id]
+            if task["status"] != "ready":
+                continue
+            if selection is not None and selection.get(a.id) != task["version"]:
+                continue
+            if prepare:
+                if task.get("personal"):
+                    continue
+                if automatic and not preferences.automatic(self.state, task):
+                    continue
+                if selection is None and preferences.policy(self.state, task) == "manual":
+                    continue
+            pending.append(a)
         for i, a in enumerate(pending, 1):
             self._check_cancel()
             if prepare:
@@ -542,6 +594,10 @@ class HomeworkWorkflow:
         if folder.is_symlink() or (folder / "资料").is_symlink():
             raise ValueError("作业目录不能是符号链接。")
         task = _task(a, folder)
+        # Local inputs and user preferences belong to the activity, not one set of instructions.
+        task.update(personal=old.get("personal", []), ai_override=old.get("ai_override"))
+        task["platform_has_images"] = task["has_images"]
+        task["has_images"] |= homework_engines.has_images(task["personal"])
         paths, errors = [], []
         for file in a.attachments:
             self._check_cancel()
@@ -551,6 +607,10 @@ class HomeworkWorkflow:
                 errors.append(message(exc))
         task["materials"] = [str(p.relative_to(folder)) for p in paths]
         task["inputs"] = {name: _hash(path) for name, path in zip(task["materials"], paths)}
+        if old.get("inputs") == task["inputs"] and "requirements_text" in old:
+            task["requirements_text"] = old["requirements_text"]
+        else:
+            task["requirements_text"] = homework_evidence.extract_requirements(paths)
         same_content = old.get("content_revision") == a.content_revision
         if "content_revision" not in old:
             # Migrate older indexes on their next sync, including an intervening deadline edit.
@@ -559,7 +619,8 @@ class HomeworkWorkflow:
         if a.restriction():
             if old.get("files"):
                 # Retain the previous delivery for local inspection even after closing.
-                task.update({k: old[k] for k in ("files", "hashes", "preview", "model", "history") if k in old})
+                task.update({k: old[k] for k in ("files", "hashes", "preview", "model", "history", "runs",
+                                                 "finalized", "engine", "checks") if k in old})
             self._store(task, "blocked", a.restriction())
         elif errors and old.get("files"):
             old["last_error"] = "部分附件下载失败，保留上一版，请重新同步。"
@@ -578,7 +639,8 @@ class HomeworkWorkflow:
                 old.update(due_at=a.due_at, course=a.course, revision=a.revision, version=uuid.uuid4().hex, updated_at=now(),
                            materials=task["materials"], inputs=task["inputs"])
             old.update(content_revision=a.content_revision, has_images=task["has_images"] or old.get("has_images", False),
-                       course_id=a.course_id)
+                       course_id=a.course_id, requirements_text=task["requirements_text"])
+            old.setdefault("platform_has_images", task["platform_has_images"])
         else:
             self._store(task, "ready", "资料已同步，等待生成。")
 
@@ -611,8 +673,7 @@ class HomeworkWorkflow:
             warnings.append("课件同步失败：" + message(exc))
         return paths, warnings
 
-    def _prepare(self, a, courses, prepare, engine, feedback="", force=False, transcribed=False):
-        old = self.state["tasks"][a.id]
+    def _prepare(self, a, courses, prepare, engine, feedback="", force=False, transcribed=False, indices=()):
         folder = self.root / a.id
         if force:
             self._materials(a)
@@ -625,32 +686,71 @@ class HomeworkWorkflow:
         output = None
         try:
             self._check_cancel()
+            selected = task.get("ai_override") if self.use_task_ai else None
+            if prepare and selected:
+                selected = preferences.choice(selected)
+                engine = selected["engine"]
+            if prepare and self.desktop_settings:
+                profile = preferences.effective(task, self.desktop_settings(self.state))
+                if profile["engine"] != engine:
+                    raise ValueError("生成引擎已变化，请刷新后重试。")
+                if not profile["ready"]:
+                    if force:
+                        raise ValueError(profile["error"])
+                    self._store(task, "ready", profile["error"])
+                    return
             if not prepare or engine == "off" or (engine == "api" and not homework_ai.ai_model()):
                 task["checks"] = list(warnings)
                 self._store(task, "ready", delivery_limit(a.instructions) or "资料已同步，等待 AI 生成。")
                 return
             self.progress("正在生成 · " + a.title)
-            materials = _paths(folder, task["materials"])
+            attachments = _paths(folder, task["materials"])
+            personal = workspace.personal_paths(self.root, task) if force else []
+            previous = workspace.revision_paths(self.root, task, indices) if indices else []
+            materials = [*attachments, *personal, *previous]
+            if homework_engines.has_images([*attachments, *personal]) and engine != "codex":
+                self.state["tasks"][a.id]["has_images"] = task["has_images"] = True
             homework_engines.check_images(engine, materials, a.description, transcribed, feedback)
             task.update(version=uuid.uuid4().hex, preview="", files=[], checks=list(warnings), engine=engine,
-                        history=_history(task), last_error="", hashes={})
-            context, notes = build_context(materials, courseware, a.title + " " + a.description)
-            requirements = a.instructions + "\n" + context.partition("【课程资料")[0]
+                        last_error="", hashes={}, runs=[], finalized=False)
+            included, assignment_parts, scanned = set(), [], set()
+            context, notes = build_context(attachments, courseware, a.title + " " + a.description,
+                                           personal=personal, previous=previous,
+                                           included=included, assignment_parts=assignment_parts, scanned=scanned)
+            # The student's own examples, code and old reports are not assignment rules.
+            requirements = "\n".join([a.instructions, *assignment_parts])
             task["checks"].extend(notes)
-            if engine != "codex" and _scanned_pdf(materials, courseware, notes):
-                task["has_images"] = True
+            if engine != "codex" and scanned.intersection(materials):
+                # A previous scan only needs transcription while that specific file is selected.
+                current = self.state["tasks"][a.id]
+                if scanned.intersection(attachments):
+                    current["platform_has_images"] = task["platform_has_images"] = True
+                if scanned.intersection([*attachments, *personal]):
+                    current["has_images"] = task["has_images"] = True
                 if not (transcribed and feedback.strip()):
-                    self.state["tasks"][a.id]["has_images"] = True
+                    current["scanned_files"] = [str(p.relative_to(folder)) for p in previous if p in scanned]
                     raise ValueError("作业 PDF 无可读取文字，尚未调用模型。请核对扫描件并转录要求后再生成。")
             if transcribed:
                 task["checks"].append("已使用本人核对的图片转录内容，请核实文字与原图一致。")
                 feedback = "本人核对的图片转录及补充说明：\n" + feedback
-            if not a.description and "【作业附件" not in context and not feedback:
+            required_data = [path for path in [*personal, *previous] if path not in included]
+            if engine != "codex":
+                for path in required_data:
+                    if transcribed and (homework_engines.has_images([path]) or path in scanned):
+                        continue
+                    raise ValueError(f"未能读取所选文件「{path.name}」，尚未调用模型。请转为可读格式、缩小文件或取消选择。")
+            if not a.description and "【作业附件" not in context and not feedback and not (personal or previous):
                 raise ValueError("未读到作业要求，请补充说明后再生成。")
             if task["checks"]:
                 context += "\n材料读取提示\n" + "\n".join(task["checks"])
-            if feedback and old.get("preview"):
-                context += "\n上版交付内容（供修改）\n" + old["preview"][:20000]
+            if previous:
+                context = ("基于本次选用的现有文件继续修改，保留已有实现、手动修改及未要求改动的部分。"
+                           "以当前文件为准，返回完整可交付版本。无法读取的内容要明确标出。\n" + context)
+                task["checks"].append("基于本机文件修改：" + "、".join(p.name for p in previous))
+            if personal:
+                context = ("本人实验材料是学生提供的记录，不代表本次实际运行。请按题目分析，"
+                           "区分提供的数据、本次实测和推断。\n" + context)
+                task["checks"].append(f"使用个人材料 {len(personal)} 份。")
             target = folder / "交付" / (datetime.now(CST).strftime("%Y%m%d-%H%M%S-") + task["version"][:8])
             if target.resolve() != target:
                 raise ValueError("交付目录不能是符号链接。")
@@ -658,17 +758,19 @@ class HomeworkWorkflow:
             output = target
             self._check_cancel()
             args = dict(title=a.title, course=a.course, description=a.description, context=context,
-                        materials=materials, output=output, feedback=feedback)
+                        materials=materials, output=output, feedback=feedback, template_sources=attachments)
             task["skill"] = f"{homework_skill.NAME}@{homework_skill.VERSION}"
             if engine not in homework_engines.ENGINES:
                 raise ValueError("生成引擎无效。")
+            overrides = (selected["model"], selected["effort"]) if selected else None
             if engine == "codex":
-                model, effort = self.codex_override or homework_models.settings(self.state)
+                model, effort = overrides or self.codex_override or homework_models.settings(self.state)
                 task["model"] = homework_codex.label(model, effort)
-                args.update(progress=self.progress, cancel=self.cancel, model=model, effort=effort)
+                args.update(progress=self.progress, cancel=self.cancel, model=model, effort=effort,
+                            required_data=required_data)
                 generate = homework_codex.generate
             elif engine in homework_engines.NAMES:
-                model, effort = self.engine_override or homework_engines.settings(engine, self.state)
+                model, effort = overrides or self.engine_override or homework_engines.settings(engine, self.state)
                 task["model"] = homework_engines.label(engine, model, effort)
                 args.update(engine=engine, model=model, effort=effort, cancel=self.cancel,
                             progress=self.progress, transcribed=transcribed)
@@ -688,10 +790,13 @@ class HomeworkWorkflow:
             if not result["files"] and original.get("files"):
                 raise ValueError("未获得新的交付文件。" + " ".join(result["checks"])[:300])
             task["preview"] = result["preview"]
+            task["runs"] = result.get("runs", [])
             task["checks"].extend(result["checks"])
             task["files"] = [str(p.relative_to(folder)) for p in result["files"]]
             files = _paths(folder, task["files"])
             task["hashes"] = {p.name: _hash(p) for p in files}
+            task.pop("scanned_files", None)
+            task["history"] = _history(original, self.root)
             issues = delivery_issues(requirements, files)
             if issues:
                 task["checks"].extend(issues)
@@ -734,7 +839,8 @@ class HomeworkWorkflow:
         try:
             # Use the exact bytes we checked, even if a file is edited during upload.
             files = _verified_files(folder, task)
-            issues = delivery_issues(a.instructions, [Path(name) for name in files])
+            issues = delivery_issues(a.instructions + "\n" + task.get("requirements_text", ""),
+                                     [Path(name) for name in files])
             if issues:
                 raise ValueError(issues[0])
         except ValueError as exc:
