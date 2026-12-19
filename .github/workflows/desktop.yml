@@ -66,9 +66,17 @@ jobs:
         if: env.CHANGKE_TEST_UI == '1'
         run: python -m playwright install chromium
       - name: Exercise local fixtures without user sessions or external engines
+        timeout-minutes: 5
+        shell: bash
         run: |
-          python -m unittest discover -s tests -v
-          python gui_app.py --check-runtime
+          python -u -c '
+          import faulthandler, unittest
+          faulthandler.dump_traceback_later(180, exit=True)
+          unittest.main(module=None)
+          ' discover -s tests -v
+      - name: Check desktop runtime without opening a window
+        timeout-minutes: 2
+        run: python gui_app.py --check-runtime
         shell: bash
       - name: Build and verify Debian and source packages
         if: runner.os == 'Linux'
