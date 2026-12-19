@@ -1,0 +1,97 @@
+name: Desktop checks and release candidates
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+    inputs:
+      run_ui:
+        description: 使用无头 Chromium 检查合成界面
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+          - os: windows-2022
+            platform: windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      CHANGKE_DATA_DIR: ${{ github.workspace }}/build/test-account
+      CHANGKE_DOWNLOAD_DIR: ${{ github.workspace }}/build/test-files
+      CHANGKE_CODEX_BIN: ${{ github.workspace }}/build/no-external-cli
+      CHANGKE_GEMINI_BIN: ${{ github.workspace }}/build/no-external-cli
+      CHANGKE_BUILD_DIR: ${{ github.workspace }}/build/验收 CI
+      CHANGKE_TEST_UI: ${{ ((github.event_name == 'workflow_dispatch' && inputs.run_ui) || startsWith(github.ref, 'refs/tags/v')) && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Prepare Ubuntu GTK and WebKit
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-venv python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 poppler-utils xdg-utils libnotify-bin dpkg-dev
+          /usr/bin/python3 -m venv --system-site-packages .venv
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.12'
+      - name: Reject mismatched version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python scripts/release.py check-tag
+      - name: Check clean source manifest and packaging safeguards
+        run: |
+          python scripts/build_source.py --check --check-tracked
+          python scripts/test_release.py -v
+        shell: bash
+      - name: Prepare Windows installer compiler
+        if: runner.os == 'Windows'
+        run: choco install nsis --no-progress -y
+      - name: Install pinned Python dependencies
+        run: python -m pip install -r requirements-ci.txt
+      - name: Install optional headless browser
+        if: env.CHANGKE_TEST_UI == '1'
+        run: python -m playwright install chromium
+      - name: Exercise local fixtures without user sessions or external engines
+        run: |
+          python -m unittest discover -s tests -v
+          python gui_app.py --check-runtime
+        shell: bash
+      - name: Build and verify Debian and source packages
+        if: runner.os == 'Linux'
+        run: |
+          python scripts/build_source.py --check-tracked
+          bash scripts/build_deb.sh
+          package=$(find "$CHANGKE_BUILD_DIR" -name '*.deb' -print -quit)
+          dpkg-deb --info "$package"
+          dpkg-deb --extract "$package" "$RUNNER_TEMP/已解包 Linux"
+          "$RUNNER_TEMP/已解包 Linux/opt/changke-fetch/changke-fetch" --check-runtime
+      - name: Build and verify Windows executable and installer
+        if: runner.os == 'Windows'
+        run: |
+          ./scripts/build_windows.bat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify checksums and stage only named deliverables
+        run: python scripts/release.py collect ${{ matrix.platform }}
+      - name: Attach candidates to the tag workflow run for manual review
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ChangkeFetch-${{ github.ref_name }}-${{ matrix.platform }}
+          path: ${{ env.CHANGKE_BUILD_DIR }}/artifacts/${{ matrix.platform }}/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

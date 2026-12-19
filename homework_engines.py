@@ -1,0 +1,112 @@
+"""Shared selection, invocation and end-to-end engine checks without LMS access."""
+from __future__ import annotations
+
+import re
+import tempfile
+import time
+from functools import partial
+from pathlib import Path
+
+from docx import Document
+
+import homework_ai
+import homework_codex
+import homework_deepseek
+import homework_models
+
+NAMES = {"deepseek": "DeepSeek API", "gemini": "Gemini CLI"}
+ENGINES = ("api", "codex", *NAMES)
+PROBE = dict(title="测量数据分析", course="连接测试", materials=[], context="",
+             description="合成练习，仅生成一份名为 统计.docx 的简短中文报告，不要打包。"
+                         "给出 2、5、8 的算术平均值和极差。分别写成 平均值=数字 和 极差=数字，"
+                         "各占一行，数字用阿拉伯数字。再用一两句话分析数据，不要代码或图片。")
+
+
+def catalog(engine):
+    if engine == "deepseek":
+        return homework_deepseek.catalog()
+    if engine == "gemini":
+        import homework_gemini
+        return homework_gemini.catalog()
+    raise ValueError("请选择受支持的引擎。")
+
+
+def validate(engine, model, effort):
+    models, _ = catalog(engine)
+    if not model:
+        raise ValueError("请先选择模型。")
+    return homework_models.validate(model, effort, models, provider=NAMES[engine])
+
+
+def settings(engine, state):
+    choices, _ = catalog(engine)
+    if not choices:
+        raise ValueError("没有可用的模型。")
+    return validate(engine, state.get(engine + "_model", choices[0]["id"]), state.get(engine + "_effort", ""))
+
+
+def label(engine, model, effort):
+    choices, _ = catalog(engine)
+    choice = next(c for c in choices if c["id"] == model)
+    return " · ".join(filter(None, [NAMES[engine], model, effort or choice["default_effort"]]))
+
+
+def has_images(materials, description=""):
+    return (any(Path(p).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff")
+                for p in materials)
+            or any(marker in description for marker in ("[正文图片", "[图片，请", "[图片未开放")))
+
+
+def check_images(engine, materials, description, transcribed, feedback):
+    """Do not spend a text-only request when the requirements may be in a screenshot."""
+    if engine != "codex" and has_images(materials, description) and not (transcribed and feedback.strip()):
+        raise ValueError("当前引擎只读取文字，尚未调用模型。请核对并转录图片要求后再生成，或切换至 Codex 查看图片。")
+
+
+def generate(*, engine, model, effort, api_key=None, cancel=None, progress=None, probe=False,
+             transcribed=False, **args):
+    model, effort = validate(engine, model, effort)
+    check_images(engine, args["materials"], args["description"], transcribed, args.get("feedback", ""))
+    if engine == "deepseek":
+        ask = partial(homework_deepseek.ask, model=model, effort=effort, api_key=api_key,
+                      limit=2048 if probe else 16384)
+    else:
+        import homework_gemini
+        ask = partial(homework_gemini.ask, model=model, effort=effort, cancel=cancel, api_key=api_key)
+    if progress:
+        progress(label(engine, model, effort) + " 正在生成")
+    start = time.monotonic()
+    result = homework_ai.generate(**args, ask=ask, probe=probe)
+    if cancel and cancel.is_set():
+        raise homework_codex.Cancelled()
+    result["checks"].insert(0, f"{NAMES[engine]} · 耗时 {round(time.monotonic()-start)} 秒")
+    return result
+
+
+def test_engine(engine, model="", effort="", *, api_key=None, cancel=None, progress=None, output=None):
+    """Use the normal renderer and verify the document instead of just pinging an endpoint."""
+    start = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="changke-probe-") as temp:
+        dest = Path(temp).resolve() / "report"
+        dest.mkdir()
+        args = dict(**PROBE, output=dest, probe=True)
+        if engine == "codex":
+            result = homework_codex.generate(**args, model=model, effort=effort, cancel=cancel, progress=progress)
+            name = homework_codex.label(model, effort)
+        elif engine == "api":
+            result = homework_ai.generate(**args)
+            name = homework_ai.ai_model()
+        else:
+            result = generate(**args, engine=engine, model=model, effort=effort, api_key=api_key,
+                              cancel=cancel, progress=progress)
+            name = label(engine, model, effort)
+        if result["files"] != [dest / "统计.docx"]:
+            raise ValueError("服务已响应，但未按任务要求生成指定 Word 文件。")
+        doc = Document(result["files"][0])
+        lines = [p.text.strip() for p in doc.paragraphs]
+        for field, value in (("平均值", 5), ("极差", 6)):
+            if not any(re.fullmatch(rf"{field}\s*[=＝]\s*{value}(?:\.0+)?[。.]?", s) for s in lines):
+                raise ValueError("服务已响应，但统计报告的数值或格式不符。")
+        if output:
+            Path(output).write_bytes(result["files"][0].read_bytes())
+        return f"{name} · Word 生成和数值核对通过（平均值 5，极差 6），用时 {time.monotonic()-start:.1f} 秒。"

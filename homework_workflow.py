@@ -1,0 +1,745 @@
+"""Per-account, restartable homework workflow shared by the CLI and desktop app."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import re
+import tempfile
+import threading
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+import requests
+from filelock import FileLock, Timeout
+
+import homework_ai
+import homework_codex
+import homework_models
+import homework_engines
+import homework_skill
+from downloader import ManifestManager
+from homework_lms import CST, Assignment, HomeworkLMS, LiveSubmission, delivery_limit, fingerprint, number
+from homework_materials import build_context, readable_courseware
+
+
+def now() -> str:
+    return datetime.now(CST).isoformat(timespec="seconds")
+
+
+def message(exc: Exception) -> str:
+    # requests errors may include signed URLs. Do not persist them or expose them to JS.
+    if isinstance(exc, requests.RequestException):
+        return "网络请求失败，请检查网络和登录状态。"
+    if isinstance(exc, (ValueError, RuntimeError, PermissionError)):
+        text = str(exc)
+        if re.search(r"https?://|(?:authorization|cookie|api[-_]?key|token|signature|x-session-id)\s*[:=]"
+                     r"|\b(?:sk-[a-z0-9_-]{12,}|AIza[a-z0-9_-]{20,})"
+                     r"|(?:/[h]ome/|/[u]sers/|[a-z]:[\\/][u]sers[\\/])", text, re.I):
+            return "操作未完成，错误详情含敏感信息，已隐藏。请核对登录状态、模型设置和资料目录。"
+        return text[:400]
+    if isinstance(exc, OSError):
+        return "本地读写失败，请检查目录权限和剩余空间。"
+    return f"数据异常（{type(exc).__name__}），请重新同步。"
+
+
+def _save(path: Path, data: dict):
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", suffix=".tmp", delete=False) as f:
+        temp = Path(f.name)
+        try:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+            f.close()
+            temp.replace(path)
+        finally:
+            f.close()
+            temp.unlink(missing_ok=True)
+
+
+def _hash(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _task(a: Assignment, folder: Path) -> dict:
+    return dict(id=a.id, course_id=a.course_id, course=a.course, title=a.title, due_at=a.due_at, kind=a.kind,
+                description=a.description, folder=str(folder), revision=a.revision, materials=[],
+                content_revision=a.content_revision, history=[], last_error="", platform_status="unknown",
+                has_images=homework_engines.has_images([f.name for f in a.attachments], a.description),
+                files=[], checks=[], preview="", status="pending", message="", version=uuid.uuid4().hex,
+                can_generate=not a.restriction(), updated_at=now())
+
+
+def validate_selection(selection, tasks):
+    if not isinstance(selection, dict) or not selection:
+        raise ValueError("请选择至少一项待生成作业。")
+    for key, version in selection.items():
+        task = tasks.get(key)
+        if (not task or task["status"] != "ready" or not task["can_generate"] or not version
+                or version != task["version"]):
+            raise ValueError("所选作业已变化或不可生成，请刷新后重新选择。")
+
+
+def _history(task):
+    """Keep recoverable versions of the same assignment, never duplicate their histories."""
+    versions = task.get("history", [])
+    if not task["files"] or task["status"] not in ("review", "simulated"):
+        return versions
+    entry = {k: task[k] for k in ("version", "updated_at", "model", "engine", "skill", "status",
+                                  "files", "hashes", "preview", "checks", "inputs", "content_revision")
+             if k in task}
+    return [entry, *versions][:5]
+
+
+def _input_hashes(task):
+    return sorted((Path(name).name, digest) for name, digest in task.get("inputs", {}).items())
+
+
+def _verified_files(folder, task):
+    if any(_hash(p) != task["inputs"][n] for n, p in
+           zip(task["materials"], _paths(folder, task["materials"]))):
+        raise ValueError("作业资料已变化，请重新生成。")
+    files = {p.name: p.read_bytes() for p in _paths(folder, task["files"])}
+    if not files or {k: hashlib.sha256(v).hexdigest() for k, v in files.items()} != task["hashes"]:
+        raise ValueError("交付文件已变化，请重新生成并验收。")
+    return files
+
+
+def _returned(row):
+    """Only explicit withdrawal/return markers invalidate a dated, non-draft receipt."""
+    return (row.get("is_returned") is True or bool(row.get("returned_at"))
+            or row.get("is_withdrawn") is True or row.get("is_rejected") is True
+            or str(row.get("status", "")).lower() in ("returned", "withdrawn", "rejected", "revoked"))
+
+
+def _scanned_pdf(materials, courseware, notes):
+    """OCR warnings include a basename, possibly a member of an assignment archive."""
+    suffix = "：无可读取文字，可能需要 OCR"
+    for note in notes:
+        name = note.removesuffix(suffix)
+        if name == note or not name.lower().endswith(".pdf"):
+            continue
+        sources = [p for p in materials if p.name == name.split("/", 1)[0]]
+        if not sources:
+            continue
+        # A slide deck and assignment can share a name. Only re-read on this collision.
+        if not any(p.name == name for p in courseware) or note in build_context(sources, None, "")[1]:
+            return True
+    return False
+
+
+def _paths(folder: Path, relative: list[str]) -> list[Path]:
+    paths = []
+    for name in relative:
+        path = folder / name
+        if not path.is_file() or path.resolve() != path or not path.is_relative_to(folder) or not path.stat().st_size:
+            raise ValueError("文件缺失、被替换或为空，请重新生成。")
+        paths.append(path)
+    return paths
+
+
+_EXT = r"\.?(?:pdf|docx?|zip|rar|7z|pptx?|xlsx?|txt|py|ipynb|cpp|java)\b"
+_FORMAT = re.compile(
+    r"(?P<rule>仅(?:支持|接受|限|收|允许|可提交)|只(?:收|接受|支持|允许|能提交)|"
+    r"必须(?:提交|上传)|提交格式(?:为|[：:])|文件格式(?:为|[：:]))\s*"
+    rf"(?P<types>{_EXT}(?:\s*(?:、|[/／+]|和|或|及|以及)\s*{_EXT})*)", re.I | re.ASCII)
+
+
+def delivery_issues(requirements: str, files: list[Path]) -> list[str]:
+    """Catch unambiguous instructions before presenting an approval action."""
+    limit = delivery_limit(requirements)
+    if limit:
+        return [limit]
+    issues = []
+    if any(re.search(r"学号|姓名|待填写|your[_ -]?(?:name|id)", p.stem, re.I) for p in files):
+        issues.append("文件名仍含身份占位符，请补充姓名、学号后重新生成。")
+    provided = {p.suffix.lower().lstrip(".") for p in files}
+    for rule in _FORMAT.finditer(requirements):
+        formats = rule["types"].lower()
+        allowed = {s.lstrip(".") for s in re.findall(_EXT, formats, re.ASCII)}
+        require_all = re.search(r"和|及|[+]", formats)
+        exclusive = not rule["rule"].startswith("必须")
+        if (not allowed.intersection(provided) or (exclusive and provided - allowed)
+                or (require_all and allowed - provided)):
+            issues.append(f"要求提交 {formats.upper()}，当前文件格式不符。")
+    if re.search(r"最终提交的是一个压缩包|打包(?:为|成)一个压缩包", requirements):
+        if len(files) != 1 or files[0].suffix.lower() != ".zip":
+            issues.append("请按要求合并为一个压缩包。")
+    return list(dict.fromkeys(issues))
+
+
+class HomeworkWorkflow:
+    """Only an explicit approve action can dispatch a particular reviewed version."""
+
+    def __init__(self, lms: HomeworkLMS, account: int, download_dir: Path, *, live=False,
+                 progress=None, cancel=None, queue=None, codex_override=None):
+        self.lms = lms
+        self.account = number(account)
+        self.download_dir = download_dir.resolve()
+        self.root = self.download_dir / "待办作业" / str(self.account)
+        self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        if self.root.resolve() != self.root:
+            raise ValueError("待办目录不能是符号链接。")
+        self.index = self.root / ".tasks.json"
+        self.lock = FileLock(str(self.root / ".workflow.lock"), timeout=0)
+        self.progress = progress or (lambda text: None)
+        self.cancel = cancel or threading.Event()
+        self.queue = queue or (lambda task_id, index, total: None)
+        self.live = live
+        self.codex_override = codex_override
+        self.engine_override = None
+        self.deepseek_key = None  # Never serialize or put in a child process environment.
+        self.gemini_key = None
+        self._course_snapshots = {}
+        self.state = self.read()
+
+    def read(self):
+        if not self.index.exists():
+            return {"tasks": {}, "last_sync": "", "auto": True, "auto_generate": False, "updates": []}
+        data = json.loads(self.index.read_text(encoding="utf-8"))
+        if not isinstance(data.get("tasks"), dict):
+            raise ValueError("本地待办记录损坏，已停止处理。")
+        return data
+
+    def _store(self, task, status, detail):
+        task.update(status=status, message=detail, updated_at=now())
+        self.state["tasks"][task["id"]] = task
+        _save(self.index, self.state)
+
+    def _check_cancel(self):
+        if self.cancel.is_set():
+            raise homework_codex.Cancelled()
+
+    def _recover_generation(self):
+        # The per-account writer lock proves that the previous owner is gone.
+        # Never restart an interrupted billable call on the next timer tick.
+        marker = self.state.pop("generating", None)
+        if not marker:
+            return
+        task = self.state["tasks"].get(marker["id"])
+        if task and task["version"] == marker["version"] and task["status"] == "ready":
+            task.update(model=marker["model"], status="blocked", updated_at=now(),
+                        message="上次生成意外中断，未取得完整结果。请检查本地文件后手动重试。")
+        _save(self.index, self.state)
+
+    def run(self, action: str, task_id="", version="", feedback="", *, prepare=True, engine="api"):
+        try:
+            with self.lock:
+                self.state = self.read()
+                self._recover_generation()
+                if action == "codex_settings":
+                    model, effort = homework_models.validate(task_id, version)
+                    self.state.update(codex_model=model, codex_effort=effort)
+                elif action in ("deepseek_settings", "gemini_settings"):
+                    provider = action.removesuffix("_settings")
+                    model, effort = homework_engines.validate(provider, task_id, version)
+                    self.state.update({provider + "_model": model, provider + "_effort": effort})
+                elif action in ("engine_codex", "engine_api", "engine_off", "engine_deepseek", "engine_gemini"):
+                    self.state.update(engine=action.removeprefix("engine_"), auto_generate=False)
+                elif action in ("auto_generate_on", "auto_generate_off"):
+                    self.state.update(engine=engine, auto_generate=action == "auto_generate_on")
+                elif action in ("auto_on", "auto_off"):
+                    self.state.update(auto=action == "auto_on")
+                else:
+                    try:
+                        return self._run_job(action, task_id, version, feedback, prepare, engine)
+                    except (homework_codex.Cancelled, homework_models.EngineUnavailable):
+                        # The batch can resume from the last committed version.
+                        # In particular, an expired login must not invalidate prior results.
+                        self.state["auto_generate"] = False
+                        _save(self.index, self.state)
+                        raise
+                _save(self.index, self.state)
+        except Timeout:
+            raise RuntimeError("其他窗口正在处理待办，请稍后再试。") from None
+
+    def _run_job(self, action, task_id, version, feedback, prepare, engine):
+        if self.lms.account() != self.account:
+            raise PermissionError("登录账号已变化，请重新登录。")
+        if action in ("sync", "prepare_selected"):
+            selection = None
+            if action == "prepare_selected":
+                selection = task_id
+                validate_selection(selection, self.state["tasks"])
+            self._sync(prepare, engine, selection)
+            self._check_cancel()
+            return
+        task = self.state["tasks"].get(task_id)
+        if not task or not version or task["version"] != version:
+            raise ValueError("页面版本过期，请查看最新作业。")
+        if action == "reconcile":
+            self._reconcile(task)
+        elif action == "restore":
+            self._restore(task, feedback)
+        elif action == "approve":
+            if task["status"] != "review":
+                raise ValueError("只能验收等待审核的版本。")
+            self._approve(task)
+        elif action in ("generate", "generate_text"):
+            if not task["can_generate"] or task["status"] not in ("ready", "blocked", "error", "review", "simulated"):
+                raise ValueError("该作业当前无法重新生成。")
+            if engine not in homework_engines.ENGINES or (engine == "api" and not homework_ai.ai_model()):
+                raise ValueError("请先配置生成引擎。")
+            self._check_cancel()
+            a = self._refresh(task)
+            self._prepare(a, {}, True, engine, feedback=feedback.strip(), force=True,
+                          transcribed=action == "generate_text")
+        else:
+            raise ValueError("未识别的待办操作。")
+
+    def _refresh(self, task) -> Assignment:
+        current = next((t for t in self.lms.todos() if t.id == task["id"]), None)
+        if not current:
+            self._store(task, "inactive", "已移出平台待办，不再处理。")
+            raise ValueError(task["message"])
+        a = self.lms.detail(current)
+        if a.restriction() or a.revision != task["revision"]:
+            raise ValueError(a.restriction() or "教师已更新要求，请同步后重新验收。")
+        return a
+
+    def _restore(self, task, version):
+        if task["status"] not in ("blocked", "review", "simulated") or not task["can_generate"]:
+            raise ValueError("当前状态不能恢复历史版本。")
+        prior = next((v for v in task.get("history", []) if v["version"] == version), None)
+        if (not prior or prior["status"] not in ("review", "simulated") or
+                prior.get("content_revision") != task.get("content_revision") or _input_hashes(prior) != _input_hashes(task)):
+            raise ValueError("历史版本与当前要求不匹配，请重新生成。")
+        a = self._refresh(task)
+        recovered = dict(task, **prior)
+        recovered["inputs"] = task["inputs"]  # Identical originals may have been re-fetched beside an edit.
+        _verified_files(self.root / a.id, recovered)
+        issues = delivery_issues(a.instructions, [Path(f) for f in recovered["files"]])
+        if issues:
+            raise ValueError(issues[0])
+        recovered.update(history=[v for v in _history(task) if v["version"] != version],
+                         version=uuid.uuid4().hex, last_error="")
+        recovered.pop("approved_at", None)
+        self._store(recovered, "review", "已恢复历史文件，请重新验收。")
+
+    def _reconcile(self, task):
+        """Only GET the student's records. Absence is never permission to replay a write."""
+        if task["kind"] != "homework":
+            raise ValueError("只有作业可以核对提交记录。")
+        course_id, activity_id = map(number, task["id"].split("-"))
+        a = Assignment(course_id, activity_id, task["course"], task["title"], task["kind"], task["due_at"])
+        rows = self.lms.submissions(a, self.account)
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError("平台提交记录格式异常，请到畅课核实。")
+        returned = any(_returned(row) and str(row.get("id")) == task.get("receipt") for row in rows)
+        official = [row for row in rows if row.get("is_draft") is False and row.get("submitted_at")
+                    and row.get("id") and not _returned(row)]
+        if returned:
+            # An older submission in the same history cannot confirm the returned version.
+            official = []
+        elif task.get("receipt"):
+            official.sort(key=lambda row: str(row["id"]) != task["receipt"])
+        expected = task.get("expected_uploads")
+        verified = None
+        if expected:
+            for row in official:
+                uploads = row.get("uploads")
+                if not isinstance(uploads, list) or not all(isinstance(u, dict) and u.get("id") for u in uploads):
+                    continue
+                ids = [number(u["id"]) for u in uploads]
+                if sorted(ids) == sorted(expected):
+                    verified = row
+                    break
+        task["platform_checked_at"] = now()
+        if official:
+            receipt = str(number((verified or official[0])["id"]))
+            task.update(platform_status="submitted", platform_receipt=receipt)
+            if expected and not verified:
+                task["platform_status"] = "unverified"
+                self._store(task, "uncertain", "畅课已有正式提交，附件与本次交付未匹配，请核对平台原件。")
+                return
+            task.update(receipt=receipt, can_generate=False)
+            note = "已核对本次附件和平台回执 " if verified else "畅课已有正式提交，未比对本地文件。回执 "
+            self._store(task, "submitted", note + receipt)
+            return
+        draft = any(row.get("is_draft") is True for row in rows)
+        unresolved = task["status"] in ("uncertain", "submitting", "submitted")
+        task["platform_status"] = "draft" if draft else "unverified" if rows or unresolved else "pending"
+        note = ("平台仅有草稿，尚未确认正式提交。" if draft else "平台未返回可核实的正式提交记录。")
+        if returned:
+            note = "平台显示上次提交已退回或撤销。"
+        if unresolved:
+            self._store(task, "uncertain", note + "请在畅课核实，不会自动重试。")
+        else:
+            self._store(task, task["status"], note)
+
+    def _sync(self, prepare, engine, selection=None):
+        self._course_snapshots = {}
+        self._check_cancel()
+        self.progress("正在读取畅课待办")
+        todos = sorted(self.lms.todos(), key=lambda a: a.due_at or "9999")
+        self._check_cancel()
+        active = {a.id for a in todos}
+        tasks = self.state["tasks"]
+        previous = self.state.get("sync_snapshot", {}).get("tasks", {})
+        for task in tasks.values():
+            if task["status"] == "submitting":
+                self._store(task, "uncertain", "上次提交中断，请在畅课核对，不会自动重试。")
+            if task["id"] not in active and task["status"] not in ("submitted", "uncertain", "inactive"):
+                self._store(task, "inactive", "已移出平台待办，保留历史文件。")
+            if task["status"] == "submitted" and task["id"] not in active:
+                task["recheck_receipt"] = True
+        for a in todos:
+            if a.id not in tasks:
+                tasks[a.id] = _task(a, self.root / a.id)
+        _save(self.index, self.state)
+        # First finish all homework downloads. Large courseware and AI jobs come later.
+        queue = []
+        for i, todo in enumerate(todos, 1):
+            self._check_cancel()
+            self.progress(f"同步附件 {i}/{len(todos)} · {todo.title}")
+            task = tasks[todo.id]
+            if task["status"] in ("submitted", "uncertain"):
+                # A reappearing todo is not by itself evidence that the teacher returned it.
+                # Older indexes have no flag, so use their last successful todo snapshot.
+                if task.get("recheck_receipt", task["status"] == "submitted" and todo.id not in previous):
+                    self.progress("核对重新出现的作业 · " + todo.title)
+                    try:
+                        self._reconcile(task)
+                        task["recheck_receipt"] = False
+                    except (requests.RequestException, ValueError, RuntimeError, PermissionError) as exc:
+                        task.update(recheck_receipt=True, platform_status="unverified")
+                        self._store(task, "uncertain", "待办重新出现，暂时无法读取回执，下次同步将再次核对。" + message(exc))
+                continue
+            try:
+                a = self.lms.detail(todo)
+                self._materials(a)
+                queue.append(a)
+            except homework_codex.Cancelled:
+                raise
+            except Exception as exc:
+                if task.get("files"):
+                    task.update(sync_error=True, last_error="同步失败，已保留上一版。" + message(exc))
+                else:
+                    self._store(task, "error", message(exc))
+        courses = {}
+        for a in queue:
+            self._check_cancel()
+            if not a.restriction() and a.course_id not in courses:
+                self.progress("同步课件 · " + a.course)
+                courses[a.course_id] = self._courseware(a.course_id)
+        self._record_updates(active, queue)
+        self.state["last_sync"] = now()
+        _save(self.index, self.state)
+        pending = [a for a in queue if tasks[a.id]["status"] == "ready" and
+                   (selection is None or selection.get(a.id) == tasks[a.id]["version"])]
+        for i, a in enumerate(pending, 1):
+            self._check_cancel()
+            if prepare:
+                self.queue(a.id, i, len(pending))
+            if a.restriction():
+                self._store(tasks[a.id], "blocked", a.restriction())
+                continue
+            self._prepare(a, courses, prepare, engine)
+        if selection is not None and len(selection) != len(pending):
+            raise ValueError(f"已跳过 {len(selection) - len(pending)} 项已变化或不可生成的作业，请查看最新状态。")
+
+    def _observe_courseware(self, cid, items):
+        self._course_snapshots[str(cid)] = {
+            str(item.id): {"name": item.name, "revision": item.key} for item in items if item.allowed
+        }
+
+    def _record_updates(self, active, queue):
+        """Only compare complete observations. Failed reads must not manufacture changes."""
+        previous = self.state.get("sync_snapshot", {})
+        before = previous.get("tasks", {})
+        old_courses = previous.get("courseware", {})
+        current = {key: row for key, row in before.items() if key in active}
+        timestamp = now()
+        events = []
+
+        def emit(kind, task_id, entry, detail):
+            events.append(dict(id=uuid.uuid4().hex, kind=kind, task_id=task_id, at=timestamp,
+                               course_id=entry["course_id"], course=entry["course"],
+                               title=entry["title"], detail=detail))
+
+        for a in queue:
+            entry = dict(course_id=a.course_id, course=a.course, title=a.title, due_at=a.due_at,
+                         description=fingerprint((a.title, a.description)), attachments=a.attachment_revision)
+            current[a.id] = entry
+            old = before.get(a.id)
+            if not old:
+                if previous:
+                    emit("new", a.id, entry, "新增待办")
+                continue
+            if old["due_at"] != a.due_at:
+                emit("deadline", a.id, entry, f"截止时间从 {old['due_at'] or '未设置'} 改为 {a.due_at or '未设置'}")
+            if old["description"] != entry["description"]:
+                emit("description", a.id, entry, "作业标题或正文已更新")
+            if old["attachments"] != entry["attachments"]:
+                emit("attachments", a.id, entry, "作业附件已更新")
+        for key, row in before.items():
+            if key not in active:
+                emit("removed", key, row, "已移出畅课待办，请核对提交状态")
+        names = {str(a.course_id): a.course for a in queue}
+        for cid, items in self._course_snapshots.items():
+            if cid not in old_courses:
+                continue  # First successful scan of this course is its baseline.
+            for uid, meta in items.items():
+                old = old_courses[cid].get(uid)
+                if old == meta:
+                    continue
+                entry = dict(course=names[cid], course_id=int(cid), title=meta["name"])
+                emit("courseware_changed" if old else "courseware_added", "", entry,
+                     "课件已更新" if old else "新增课件")
+        self.state["sync_snapshot"] = dict(tasks=current, courseware={**old_courses, **self._course_snapshots})
+        self.state["updates"] = (events + self.state.get("updates", []))[:150]
+
+    def _attachment(self, folder, file, old):
+        """Never let the LMS size-only shortcut reuse or replace a locally edited attachment."""
+        target = folder / "资料"
+        relative = Path(file.key) / file.name
+        for name, digest in old.get("inputs", {}).items():
+            previous = folder / name
+            if (previous.parts[-2:] != relative.parts or not previous.is_relative_to(target)
+                    or previous.resolve() != previous):
+                continue
+            if previous.is_file() and previous.stat().st_size and _hash(previous) == digest:
+                target = previous.parent.parent
+                return self.lms.download(file, target)
+        if (target / relative).exists():
+            target = target / uuid.uuid4().hex
+        return self.lms.download(file, target)
+
+    def _materials(self, a):
+        old = self.state["tasks"][a.id]
+        folder = self.root / a.id
+        folder.mkdir(exist_ok=True)
+        if folder.is_symlink() or (folder / "资料").is_symlink():
+            raise ValueError("作业目录不能是符号链接。")
+        task = _task(a, folder)
+        paths, errors = [], []
+        for file in a.attachments:
+            self._check_cancel()
+            try:
+                paths.append(self._attachment(folder, file, old))
+            except Exception as exc:
+                errors.append(message(exc))
+        task["materials"] = [str(p.relative_to(folder)) for p in paths]
+        task["inputs"] = {name: _hash(path) for name, path in zip(task["materials"], paths)}
+        same_content = old.get("content_revision") == a.content_revision
+        if "content_revision" not in old:
+            # Migrate older indexes on their next sync, including an intervening deadline edit.
+            same_content = (old["title"], old["kind"], old["description"], old.get("inputs")) == (
+                a.title, a.kind, a.description, task["inputs"])
+        if a.restriction():
+            if old.get("files"):
+                # Retain the previous delivery for local inspection even after closing.
+                task.update({k: old[k] for k in ("files", "hashes", "preview", "model", "history") if k in old})
+            self._store(task, "blocked", a.restriction())
+        elif errors and old.get("files"):
+            old["last_error"] = "部分附件下载失败，保留上一版，请重新同步。"
+            old["sync_error"] = True
+            _save(self.index, self.state)
+        elif errors:
+            task["checks"] = errors
+            self._store(task, "error", "部分附件下载失败，暂停生成。")
+        elif (same_content
+              and old.get("can_generate") and old["status"] in ("review", "simulated", "blocked", "ready")
+              and _input_hashes(old) == _input_hashes(task)):
+            # Do not spend model tokens or change a reviewed draft on every timer tick.
+            if old.pop("sync_error", False):
+                old["last_error"] = ""
+            if old["revision"] != a.revision or old.get("inputs") != task["inputs"]:
+                old.update(due_at=a.due_at, course=a.course, revision=a.revision, version=uuid.uuid4().hex, updated_at=now(),
+                           materials=task["materials"], inputs=task["inputs"])
+            old.update(content_revision=a.content_revision, has_images=task["has_images"] or old.get("has_images", False),
+                       course_id=a.course_id)
+            if old["status"] == "simulated" and self.live:
+                old["version"] = uuid.uuid4().hex
+                self._store(old, "review", "上次仅完成验收，请重新核对后提交。")
+        else:
+            self._store(task, "ready", "资料已同步，等待生成。")
+
+    def _courseware(self, cid):
+        paths, warnings = [], []
+        try:
+            items = self.lms.courseware(cid)
+            self._observe_courseware(cid, items)
+            items = [f for f in items if f.allowed and readable_courseware(f.name, f.size)]
+            manifest = ManifestManager(self.download_dir)
+            for i, file in enumerate(items, 1):
+                self._check_cancel()
+                identity = (self.account, cid, file.id, file.name, file.size, file.modified)
+                try:
+                    cached = manifest.find(*identity)
+                    if cached is None:
+                        self.progress(f"同步课件 {i}/{len(items)} · {file.name}")
+                        target = self.root / "课件" / str(cid)
+                        # An unverified copy may contain local edits, even at the same size.
+                        if (target / file.key / file.name).exists():
+                            target = target / uuid.uuid4().hex
+                        cached = self.lms.download(file, target)
+                        manifest.register(*identity, cached)
+                    paths.append(cached)
+                except Exception as exc:
+                    warnings.append(f"课件 {file.name} 未同步：{message(exc)}")
+        except homework_codex.Cancelled:
+            raise
+        except Exception as exc:
+            warnings.append("课件同步失败：" + message(exc))
+        return paths, warnings
+
+    def _prepare(self, a, courses, prepare, engine, feedback="", force=False, transcribed=False):
+        old = self.state["tasks"][a.id]
+        folder = self.root / a.id
+        if force:
+            self._materials(a)
+            current = self.state["tasks"][a.id]
+            if a.restriction() or current["status"] == "error" or current.get("sync_error"):
+                return
+            courses[a.course_id] = self._courseware(a.course_id)
+        task = self.state["tasks"][a.id].copy()
+        courseware, warnings = courses[a.course_id]
+        output = None
+        try:
+            self._check_cancel()
+            if not prepare or engine == "off" or (engine == "api" and not homework_ai.ai_model()):
+                task["checks"] = list(warnings)
+                self._store(task, "ready", delivery_limit(a.instructions) or "资料已同步，等待 AI 生成。")
+                return
+            self.progress("正在生成 · " + a.title)
+            materials = _paths(folder, task["materials"])
+            homework_engines.check_images(engine, materials, a.description, transcribed, feedback)
+            task.update(version=uuid.uuid4().hex, preview="", files=[], checks=list(warnings), engine=engine,
+                        history=_history(task), last_error="", hashes={})
+            task.pop("approved_at", None)
+            context, notes = build_context(materials, courseware, a.title + " " + a.description)
+            requirements = a.instructions + "\n" + context.partition("【课程资料")[0]
+            task["checks"].extend(notes)
+            if engine != "codex" and _scanned_pdf(materials, courseware, notes):
+                task["has_images"] = True
+                if not (transcribed and feedback.strip()):
+                    self.state["tasks"][a.id]["has_images"] = True
+                    raise ValueError("作业 PDF 无可读取文字，尚未调用模型。请核对扫描件并转录要求后再生成。")
+            if transcribed:
+                task["checks"].append("已使用本人核对的图片转录内容，请核实文字与原图一致。")
+                feedback = "本人核对的图片转录及补充说明：\n" + feedback
+            if not a.description and "【作业附件" not in context and not feedback:
+                raise ValueError("未读到作业要求，请补充说明后再生成。")
+            if task["checks"]:
+                context += "\n材料读取提示\n" + "\n".join(task["checks"])
+            if feedback and old.get("preview"):
+                context += "\n上版交付内容（供修改）\n" + old["preview"][:20000]
+            target = folder / "交付" / (datetime.now(CST).strftime("%Y%m%d-%H%M%S-") + task["version"][:8])
+            if target.resolve() != target:
+                raise ValueError("交付目录不能是符号链接。")
+            target.mkdir(parents=True)
+            output = target
+            self._check_cancel()
+            args = dict(title=a.title, course=a.course, description=a.description, context=context,
+                        materials=materials, output=output, feedback=feedback)
+            task["skill"] = f"{homework_skill.NAME}@{homework_skill.VERSION}"
+            if engine not in homework_engines.ENGINES:
+                raise ValueError("生成引擎无效。")
+            if engine == "codex":
+                model, effort = self.codex_override or homework_models.settings(self.state)
+                task["model"] = homework_codex.label(model, effort)
+                args.update(progress=self.progress, cancel=self.cancel, model=model, effort=effort)
+                generate = homework_codex.generate
+            elif engine in homework_engines.NAMES:
+                model, effort = self.engine_override or homework_engines.settings(engine, self.state)
+                task["model"] = homework_engines.label(engine, model, effort)
+                args.update(engine=engine, model=model, effort=effort, cancel=self.cancel,
+                            progress=self.progress, transcribed=transcribed)
+                args["api_key"] = self.deepseek_key if engine == "deepseek" else self.gemini_key
+                generate = homework_engines.generate
+            else:
+                task["model"] = homework_ai.ai_model()
+                generate = homework_ai.generate
+            # Only the on-disk snapshot has the marker. A normal result, failure
+            # or cancellation replaces it atomically with the new or prior version.
+            original = self.state["tasks"][a.id]
+            if original["status"] == "ready":
+                _save(self.index, dict(self.state, generating=dict(id=a.id, version=original["version"],
+                                                                 model=task["model"])))
+            result = generate(**args)
+            self._check_cancel()
+            if not result["files"] and original.get("files"):
+                raise ValueError("未获得新的交付文件。" + " ".join(result["checks"])[:300])
+            task["preview"] = result["preview"]
+            task["checks"].extend(result["checks"])
+            task["files"] = [str(p.relative_to(folder)) for p in result["files"]]
+            files = _paths(folder, task["files"])
+            task["hashes"] = {p.name: _hash(p) for p in files}
+            issues = delivery_issues(requirements, files)
+            if issues:
+                task["checks"].extend(issues)
+                self._store(task, "blocked", issues[0])
+            elif not result["complete"] or not files or not task["preview"].strip():
+                self._store(task, "blocked", "作业尚未完成，请查看检查意见并补充所缺信息。")
+            else:
+                task["version"] = fingerprint([task["version"], a.revision, task["inputs"], task["hashes"]])
+                self._store(task, "review", "请检查报告与交付文件，确认满足作业要求。")
+        except (homework_codex.Cancelled, homework_models.EngineUnavailable):
+            raise
+        except Exception as exc:
+            # Failed model calls require explicit retry, never an unattended billing loop.
+            previous = self.state["tasks"][a.id]
+            if previous.get("files"):
+                previous["last_error"] = "未生成新版本，已保留上一版。" + message(exc)
+                _save(self.index, self.state)
+            else:
+                self._store(task, "blocked", message(exc))
+        finally:
+            if output is not None:
+                try:
+                    output.rmdir()  # Only remove empty staging folders, never a prior delivery.
+                except OSError:
+                    pass
+
+    def _approve(self, task):
+        self.progress("正在核对账号、截止时间和交付文件")
+        if task.get("sync_error"):
+            raise ValueError("最近同步未成功，请先同步最新要求。")
+        a = self._refresh(task)
+        if delivery_limit(a.instructions):
+            self._store(task, "blocked", delivery_limit(a.instructions))
+            return
+        existing = self.lms.submissions(a, self.account)
+        if existing:
+            task["platform_status"] = "draft" if all(row.get("is_draft") is True for row in existing) else "unverified"
+            self._store(task, "blocked", "平台已有答案或草稿，已停止，以免覆盖。")
+            return
+        task["platform_status"] = "pending"
+        folder = self.root / a.id
+        try:
+            # Use the exact bytes we checked, even if a file is edited during upload.
+            files = _verified_files(folder, task)
+            issues = delivery_issues(a.instructions, [Path(name) for name in files])
+            if issues:
+                raise ValueError(issues[0])
+        except ValueError as exc:
+            self._store(task, "blocked", str(exc))
+            return
+        task["approved_at"] = now()
+        if not self.live:
+            self._store(task, "simulated", "已验收并核对文件，未上传或提交。")
+            return
+        self.progress("已通过验收，正在提交并核实回执")
+        task["platform_status"] = "unverified"
+        self._store(task, "submitting", "正在提交，请勿关闭窗口。")
+
+        def remember_uploads(ids):
+            task["expected_uploads"] = ids
+            _save(self.index, self.state)
+
+        try:
+            uploader = LiveSubmission(self.lms)
+            uploader.before_submit = remember_uploads
+            receipt = uploader.submit(a, files, self.account)
+        except Exception as exc:
+            self._store(task, "uncertain", message(exc) + " 请到畅课核实，不会自动重试。")
+            return
+        task.update(receipt=receipt, platform_status="submitted", platform_checked_at=now())
+        self._store(task, "submitted", "平台已确认提交，回执编号 " + receipt)

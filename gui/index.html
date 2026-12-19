@@ -1,0 +1,655 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>荔园畅课助手 · 深圳大学</title>
+  <link rel="stylesheet" href="tasks.css">
+  <link rel="stylesheet" href="overview.css">
+</head>
+<body>
+  <svg class="sprites" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="brandColor" x1="0" y1="0" x2="1" y2="1">
+        <stop stop-color="#7164f7"/><stop offset="1" stop-color="#4145cf"/>
+      </linearGradient>
+      <symbol id="brand" viewBox="0 0 44 44">
+        <rect width="44" height="44" rx="14" fill="url(#brandColor)"/>
+        <path d="M9 12.5c5 0 9.3 1.3 13 4.3 3.8-3 8-4.3 13-4.3V29c-5 0-9 1-13 4-4-3-8-4-13-4z" fill="white"/>
+        <path d="M22 17v16c3.9-3 8-4 13-4V12.5c-5 0-9.2 1.3-13 4.5Z" fill="#d3d8ff"/>
+        <path d="m16.2 21 4.2 4.3L31 14.6" fill="none" stroke="#5355df" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="book" viewBox="0 0 24 24"><path d="M20 20H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14v13H6a2 2 0 0 0-2 2M18 16v4M8 7h8"/></symbol>
+      <symbol id="gear" viewBox="0 0 24 24"><path d="m10 3 .7-1h2.6l.7 1 .7 1.8 2 .9 2-.6 1.1.5 1.3 2.2-.3 1.2-1.4 1.4v3.2l1.4 1.4.3 1.2-1.3 2.2-1.1.5-2-.6-2 .9L14 21l-.7 1h-2.6l-.7-1-.7-1.8-2-.9-2 .6-1.1-.5-1.3-2.2.3-1.2 1.4-1.4v-3.2L3.2 9l-.3-1.2 1.3-2.2 1.1-.5 2 .6 2-.9z"/><circle cx="12" cy="12" r="3.5"/></symbol>
+      <symbol id="sync" viewBox="0 0 24 24"><path d="M3 4v6h6m12 10v-6h-6M3 10a9 9 0 0 1 17-2M21 14a9 9 0 0 1-17 2"/></symbol>
+      <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+      <symbol id="sparkle" viewBox="0 0 24 24"><path d="m10 4 2.2 5.8L18 12l-5.8 2.2L10 20l-2.2-5.8L2 12l5.8-2.2L10 4Zm9-2v6m-3-3h6m-3 11v5m-2.5-2.5h5"/></symbol>
+      <symbol id="folder" viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h8v3M3 19h16l3-8H6z"/></symbol>
+      <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L20 6" stroke-width="2.3"/></symbol>
+      <symbol id="download" viewBox="0 0 24 24"><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3m-8-13v12m-5-5 5 5 5-5"/></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    </defs>
+  </svg>
+  <header class="sidebar">
+    <div class="brand">
+      <svg aria-hidden="true"><use href="#brand"/></svg>
+      <b>荔园畅课</b>
+    </div>
+    <nav aria-label="工作区">
+      <button id="homeNav" aria-pressed="false" aria-controls="overview" disabled>
+        <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/></svg>
+        学业总览
+      </button>
+      <button aria-pressed="true" aria-controls="tasks">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 3h6v4H9zM8 13l3 3 5-5"/></svg>
+        待办作业
+      </button>
+      <button aria-pressed="false" aria-controls="downloads">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M3 5h7l2 2h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v7m-3-3 3 3 3-3"/></svg>
+        资料下载
+      </button>
+    </nav>
+    <button id="engineOpen" aria-haspopup="dialog" aria-controls="modelHelp" disabled>
+      <svg class="icon" viewBox="0 0 24 24"><use href="#gear"/></svg>AI 设置
+    </button>
+    <div id="authBadge">
+      <button id="btnLogin" disabled onclick="state.isLoggedIn ? overview.account() : triggerLogin()">
+        <span id="avatar">荔</span>
+        <span class="account-copy"><b id="authText">检查登录</b><small id="loginAction">统一认证</small></span>
+      </button>
+    </div>
+  </header>
+
+  <main id="overview" hidden>
+    <div class="page-heading">
+      <div class="page-title"><h1>学业总览</h1><p id="homeDate"></p></div>
+      <button class="btn-secondary" id="homePrefs"><svg class="icon" viewBox="0 0 24 24"><path d="M5 10a7 7 0 0 1 14 0v5l2 3H3l2-3zm5 11h4"/></svg>提醒设置</button>
+      <button class="btn-secondary" id="exportCalendar"><svg class="icon" viewBox="0 0 24 24"><use href="#download"/></svg>导出日历</button>
+      <button class="btn-primary" id="homeSync"><svg class="icon" viewBox="0 0 24 24"><use href="#sync"/></svg><span>立即同步</span></button>
+    </div>
+    <p id="homeError" class="task-notice" role="alert" hidden></p>
+    <div id="metrics"></div>
+    <div class="home-grid">
+      <section class="panel agenda">
+        <div class="row home-head"><h2 id="agendaTitle">近期截止</h2><button id="allDates" class="btn-sm" hidden>清除筛选</button>
+          <button id="showTasks" class="btn-sm">全部作业 <svg class="icon" viewBox="0 0 24 24"><use href="#arrow"/></svg></button></div>
+        <div id="agendaRows" class="scroll"></div>
+      </section>
+      <div class="sidecards">
+        <section class="panel calendar">
+          <div class="row home-head"><h2 id="monthTitle"></h2>
+            <button id="today" class="btn-sm">今天</button>
+            <button id="prevMonth" class="btn-sm" aria-label="上月">‹</button>
+            <button id="nextMonth" class="btn-sm" aria-label="下月">›</button>
+          </div>
+          <div class="weekdays"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+          <div id="monthDates"></div>
+        </section>
+        <section class="panel changes"><div class="row home-head"><h2>课程动态</h2><small>按更新时间</small></div>
+          <div class="scroll" id="changeRows"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <main id="tasks">
+    <section id="taskWelcome" class="task-placeholder">
+      <div class="welcome-sheet">
+        <svg class="welcome-art" viewBox="0 0 260 150" aria-hidden="true">
+          <ellipse cx="129" cy="82" rx="119" ry="62" fill="#f1f2ff"/>
+          <g stroke="#c1c9fc" stroke-width="1.5" stroke-linejoin="round" fill="#dedfff">
+            <rect x="85" y="14" width="98" height="119" rx="11" transform="rotate(12 134 74)"/>
+            <rect x="77" y="14" width="98" height="119" rx="11" fill="white" transform="rotate(-5 126 74)"/>
+          </g>
+          <g transform="rotate(-5 126 74)" stroke-linecap="round">
+            <rect x="94" y="33" width="27" height="27" rx="7" fill="#e4e8ff"/>
+            <path d="m100 46 5 5 10-10" stroke="#5756dc" stroke-width="3" fill="none"/>
+            <path d="M95 76h64M95 91h45M95 106h58M131 39h24M131 50h17" stroke="#dee2f3" stroke-width="5"/>
+          </g>
+          <circle cx="176" cy="107" r="27" fill="url(#brandColor)" stroke="white" stroke-width="4"/>
+          <path d="M165 107l8 8 14-16" stroke="#fff" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="m45 60 4 10 10 4-10 4-4 10-4-10-10-4 10-4ZM210 15l3 8 8 3-8 3-3 8-3-8-8-3 8-3Z" fill="#8a93eb"/>
+          <circle cx="41" cy="36" r="5" fill="#fdc775"/><circle cx="224" cy="79" r="4" fill="#63c7b9"/>
+        </svg>
+        <h1 id="welcomeTitle">正在检查登录状态…</h1>
+        <p id="welcomeMessage">连接深圳大学荔园畅课</p>
+        <label id="rememberLabel" hidden><input type="checkbox" id="rememberLogin" checked> 在此设备保留登录状态</label>
+        <button id="welcomeLogin" hidden class="btn-primary" onclick="triggerLogin()">
+          统一身份认证登录<svg class="icon" viewBox="0 0 24 24"><use href="#arrow"/></svg>
+        </button>
+      </div>
+    </section>
+    <section id="taskBoard" hidden>
+      <div class="page-heading">
+        <div class="page-title">
+          <div class="row"><h1>作业工作台</h1><span id="taskMode" hidden>验收后提交</span></div>
+          <p id="taskProgress" role="status"></p>
+        </div>
+        <button id="modelInfo" aria-controls="modelHelp" aria-haspopup="dialog">
+          <i></i><span>生成引擎</span><svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <label class="auto-switch" title="应用打开时，每 15 分钟同步一次">
+          <input type="checkbox" role="switch" id="taskAuto">自动同步
+        </label>
+        <button id="taskSync" class="btn-secondary">
+          <svg class="icon" viewBox="0 0 24 24"><use href="#sync"/></svg><span>立即同步</span>
+        </button>
+        <button id="taskBatch" class="btn-primary" title="选择当前筛选范围内要生成的作业">
+          <svg class="icon" viewBox="0 0 24 24"><use href="#sparkle"/></svg>批量生成
+        </button>
+      </div>
+      <div id="taskRun" hidden>
+        <svg class="icon" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9"/></svg>
+        <span id="queuePosition"></span>
+        <div id="runProgress" role="status"></div>
+        <button class="btn-secondary btn-sm" id="locateRun">查看作业</button>
+        <button class="btn-secondary btn-sm" id="cancelRun">停止生成</button>
+      </div>
+      <div id="taskError" class="task-notice" role="alert" hidden></div>
+      <div class="task-columns">
+        <aside class="panel task-inbox">
+          <div class="task-filters">
+            <label class="search-box">
+              <svg class="icon" viewBox="0 0 24 24"><use href="#search"/></svg>
+              <input id="taskSearch" type="search" aria-label="搜索作业" placeholder="搜索作业或课程">
+            </label>
+            <select id="taskCourse" aria-label="按课程筛选"></select>
+          </div>
+          <div id="taskFilter" class="task-tabs">
+            <button data-filter="active">待办<span></span></button>
+            <button data-filter="review">待验收<span></span></button>
+            <button data-filter="attention">需处理<span></span></button>
+            <button data-filter="archive">归档<span></span></button>
+          </div>
+          <div id="taskList" class="scroll"></div>
+        </aside>
+        <article class="panel document-panel">
+          <div id="taskEmpty" class="task-placeholder">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M8 5H5v16h14V5h-3M9 3h6v4H9zM8 13l3 3 5-5"/></svg>
+            <h2></h2>
+            <p></p>
+          </div>
+          <div id="taskDetail" hidden>
+            <div class="task-title">
+              <div class="task-meta">
+                <svg class="icon" viewBox="0 0 24 24"><use href="#book"/></svg>
+                <span id="taskCourseName"></span>
+                <span id="taskDue"></span>
+                <span id="taskStatus"></span>
+              </div>
+              <h2 id="taskTitle"></h2>
+            </div>
+            <div id="taskSections" class="task-tabs">
+              <button data-section="requirements">作业要求</button>
+              <button data-section="report">报告预览</button>
+              <button data-section="files">文件清单<span></span></button>
+              <button id="taskFolder" class="btn-sm">
+                <svg class="icon" viewBox="0 0 24 24"><use href="#folder"/></svg>打开目录
+              </button>
+            </div>
+            <div id="taskContent" class="scroll">
+              <div id="platformBar" class="row">
+                <span id="platformStatus"></span><button id="platformOpen" class="btn-sm">畅课原页 ↗</button>
+                <button id="checkReceipt" class="btn-sm">核对记录</button><button id="historyOpen" class="btn-sm" hidden>历史版本</button>
+              </div>
+              <div id="lastFailure" class="task-notice" hidden></div>
+              <div id="taskMessage" class="task-notice" hidden></div>
+              <div id="taskReport">
+                <p id="taskVersion" hidden></p>
+                <details id="taskChecks">
+                  <summary>检查意见</summary>
+                  <ul></ul>
+                </details>
+                <div class="task-text" id="taskPreview"></div>
+              </div>
+              <p id="taskRequirements" class="task-text"></p>
+              <div id="taskFiles">
+                <h3>交付文件</h3>
+                <ul id="taskOutputs"></ul>
+                <h3>作业附件</h3>
+                <ul id="taskInputs"></ul>
+              </div>
+            </div>
+            <div id="taskActions">
+              <details id="generationNotice" hidden><summary></summary><p></p></details>
+              <label id="transcriptRow" hidden><input type="checkbox" id="confirmTranscript"> 已核对全部图片，并在下方补充图中要求</label>
+              <textarea id="taskFeedback" hidden rows="2" aria-label="修改意见" placeholder="填写修改意见或补充实测结果，再重新生成"></textarea>
+              <div class="task-buttons">
+                <p id="reviewHint"></p>
+                <button id="taskEdit" class="btn-secondary" aria-controls="taskFeedback">反馈修改</button>
+                <button id="taskGenerate" class="btn-primary">重新生成</button>
+                <button id="taskApprove" class="btn-primary"></button>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+  <main id="downloads" hidden>
+    <div class="page-heading">
+      <div class="page-title">
+        <h1>资料下载</h1>
+        <p>选择课程后预览文件，可按名称、类型和更新状态筛选</p>
+      </div>
+      <button class="btn-secondary" id="refreshCourses" onclick="refreshCourses()">
+        <svg class="icon" viewBox="0 0 24 24"><use href="#sync"/></svg>刷新课程
+      </button>
+      <button class="btn-secondary" id="btnOpenFolder" onclick="openDownloadFolder()">
+        <svg class="icon" viewBox="0 0 24 24"><use href="#folder"/></svg>打开目录
+      </button>
+    </div>
+    <div class="download-columns">
+      <section class="panel course-panel">
+        <div class="courses-header">
+          <div class="row">
+            <h2>选择课程</h2>
+            <span class="course-total">已选 <b id="selectedCount">0</b> / <span id="totalCount">0</span> 门</span>
+          </div>
+          <div class="row">
+            <label class="search-box">
+              <svg class="icon" viewBox="0 0 24 24"><use href="#search"/></svg>
+              <input type="search" id="searchInput" aria-label="搜索课程" placeholder="课程名称或编号" oninput="filterCourses()">
+            </label>
+            <select id="semester" aria-label="筛选学期" onchange="filterCourses()"><option value="">全部学期</option></select>
+          </div>
+          <div class="course-actions row">
+            <button id="selectVisible" onclick="selectAll(true)">全选当前</button>
+            <button id="clearCourses" onclick="selectAll(false)">全部清空</button>
+            <button id="latestTerm" onclick="selectCurrentTerm()">最近学期</button>
+            <label><input type="checkbox" id="onlySelected" onchange="if(this.checked){ui('searchInput').value=ui('semester').value=''} filterCourses()">仅看已选</label>
+          </div>
+        </div>
+        <div class="scroll" id="coursesGrid"></div>
+      </section>
+      <div class="download-stack">
+        <section class="panel download-options">
+          <h2>下载选项</h2>
+          <div class="scope-selector">
+            <button data-scope="all" aria-pressed="true">课件与作业</button>
+            <button data-scope="courseware" aria-pressed="false">仅课件</button>
+            <button data-scope="homework" aria-pressed="false">仅作业附件</button>
+          </div>
+          <div class="row dir-input-group">
+            <svg class="icon" viewBox="0 0 24 24"><use href="#folder"/></svg>
+            <input type="text" id="dirInput" aria-label="保存目录" readonly placeholder="请选择保存目录">
+            <button id="chooseDir" onclick="chooseDirectory()">更改</button>
+          </div>
+          <p id="hiddenSelection" class="hint" hidden></p>
+          <button id="btnStart" class="btn-primary" onclick="toggleDownload()" disabled>
+            <svg class="icon" viewBox="0 0 24 24"><use href="#download"/></svg><span>开始下载</span>
+          </button>
+        </section>
+        <section class="panel download-progress">
+          <div class="row">
+            <h2>下载进度</h2><strong id="overallPercentText">0%</strong>
+          </div>
+          <div class="progress-label">
+            <span id="overallStatusText">等待开始</span><span id="courseIndex"></span>
+          </div>
+          <div class="bar-track"><div id="overallProgressBar"></div></div>
+          <div id="currentFileSection" hidden>
+            <div class="progress-label">
+              <span id="currentFileName"></span><span id="currentFileSpeed"></span>
+            </div>
+            <div class="bar-track"><div id="currentProgressBar"></div></div>
+          </div>
+          <div class="download-summary" id="downloadSummary" hidden>
+            <div>已下载<b id="downloaded"></b></div>
+            <div>已跳过<b id="skipped"></b></div>
+            <div>未完成<b id="failed"></b></div>
+          </div>
+          <div id="logTerminal" class="scroll" role="log"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <dialog id="modelHelp" aria-labelledby="engineTitle">
+    <div class="engine-header row">
+      <svg class="icon" viewBox="0 0 24 24"><use href="#sparkle"/></svg>
+      <h2 id="engineTitle">AI 设置</h2>
+      <button id="engineClose" aria-label="关闭设置"><svg class="icon" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    </div>
+    <div class="engine-body scroll">
+      <fieldset id="engineOptions">
+        <legend>生成引擎</legend>
+        <div class="engine-picker">
+          <label><input type="radio" name="engine" value="codex"><span>Codex CLI</span></label>
+          <label><input type="radio" name="engine" value="deepseek"><span>DeepSeek API</span></label>
+          <label><input type="radio" name="engine" value="gemini"><span>Gemini CLI</span></label>
+          <label><input type="radio" name="engine" value="api" title="设置 CHANGKE_AI_MODEL、CHANGKE_AI_BASE_URL 和可选的 CHANGKE_AI_KEY 后重启应用"><span>兼容 API</span></label>
+          <label><input type="radio" name="engine" value="off"><span>仅同步资料</span></label>
+        </div>
+      </fieldset>
+      <p id="engineError" role="alert" hidden></p>
+      <section class="engine-card">
+        <div class="engine-status row">
+          <i></i><span id="engineStatus"></span>
+          <button id="engineDetect" class="btn-secondary btn-sm">重新检测</button>
+          <button id="engineTest" class="btn-secondary btn-sm" title="用一条固定小题验证当前引擎，不发送作业资料">测试连接</button>
+        </div>
+        <p id="testResult" role="status" hidden></p>
+        <div id="providerKeyPanel" hidden>
+          <div class="row">
+            <input type="password" id="providerKey" placeholder="输入 DeepSeek API Key" aria-label="DeepSeek API Key" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+            <button id="keyApply" class="btn-secondary btn-sm">应用密钥</button>
+            <button id="keyClear" class="btn-sm">清除</button>
+          </div>
+          <p id="keyNote">在这里输入的密钥仅本次运行有效，退出即清除。</p>
+          <p id="keyResult" role="status" hidden></p>
+        </div>
+        <section id="codexSettings" hidden aria-label="模型与推理设置">
+          <div class="model-fields">
+            <label>模型<select id="codexModel"></select></label>
+            <label>推理强度<select id="codexEffort"></select></label>
+          </div>
+          <p id="codexModelsNote" hidden></p>
+          <div class="row">
+            <span id="codexCurrent" role="status"></span>
+            <button id="modelReset" class="btn-sm" hidden>撤销更改</button>
+            <button class="btn-primary btn-sm" id="codexSave" disabled>保存设置</button>
+          </div>
+        </section>
+        <p id="engineGuide"></p>
+      </section>
+      <label class="auto-switch engine-auto">
+        <span><b>同步后自动生成</b><small>开启后立即同步全部课程并生成待办作业。切换引擎会关闭此选项。</small></span>
+        <input id="autoGenerate" type="checkbox" role="switch">
+      </label>
+      <div class="engine-note">
+        <p>仅生成实验报告时，自动启用「高分实验报告」Skill。</p>
+        <p>生成时会把作业资料和反馈发送给所选引擎，测试连接只发送一道固定小题。两者均消耗额度。</p>
+      </div>
+    </div>
+  </dialog>
+  <div id="toast" role="status"></div>
+
+  <dialog id="manage" class="shell">
+    <div class="row shell-title"><h2 id="manageTitle">账号与设置</h2><button class="btn-sm" data-close aria-label="关闭">×</button></div>
+    <div class="scroll shell-body" id="manageBody"></div>
+    <div class="row shell-footer"><span id="manageHint"></span><button class="btn-secondary" data-close>取消</button><button id="manageApply" class="btn-primary">确定</button></div>
+  </dialog>
+  <dialog id="filePicker" class="shell">
+    <div class="row shell-title"><h2>选择下载文件</h2><span id="fileCount" class="hint"></span><button class="btn-sm" data-close aria-label="关闭">×</button></div>
+    <div class="row picker-filter">
+      <input type="search" id="fileSearch" placeholder="搜索文件、目录或课程" aria-label="搜索文件">
+      <select id="fileType" aria-label="文件类型"><option value="">全部类型</option></select>
+      <select id="fileState" aria-label="文件状态">
+        <option value="">全部状态</option><option value="new">新文件</option><option value="updated">有更新</option><option value="downloaded">已下载</option><option value="conflict">同名冲突</option><option value="restricted">未开放</option>
+      </select>
+    </div>
+    <div class="row picker-tools"><button class="btn-sm" id="selectRecommended">仅选新增与更新文档</button><button class="btn-sm" id="fileAll">选中当前结果</button><button class="btn-sm" id="fileClear">清空</button><small>安装包与大文件需手动选择</small></div>
+    <div id="scanErrors" hidden></div><div class="scroll" id="fileRows"></div>
+    <div class="row shell-footer"><span id="fileSummary"></span><button class="btn-secondary" data-close>返回</button><button class="btn-primary" id="fileConfirm" disabled>下载所选</button></div>
+  </dialog>
+  <script>
+    const ui = id => document.getElementById(id);
+    const state = {
+      isLoggedIn: false, downloadDir: "", scope: "all", courses: [], selectedIds: new Set(),
+      isDownloading: false, scanning: false, stopping: false, loadingCourses: false, authenticating: false
+    };
+    let toastTimer;
+    function showToast(message) {
+      clearTimeout(toastTimer);
+      ui("toast").textContent = message;
+      ui("toast").classList.add("show");
+      toastTimer = setTimeout(() => ui("toast").classList.remove("show"), 3000);
+    }
+
+    function addLog(message, type = "normal") {
+      const log = document.createElement("div"), list = ui("logTerminal");
+      log.className = "log-item " + type;
+      log.textContent = message;
+      list.append(log);
+      while (list.children.length > 200) list.firstChild.remove();
+      list.scrollTop = list.scrollHeight;
+    }
+
+    function updateAuthUI(connected, name) {
+      state.isLoggedIn = connected;
+      ui("authBadge").classList.toggle("logged-in", connected);
+      ui("authText").textContent = connected ? name || "已连接" : "未登录";
+      ui("avatar").textContent = connected && name ? Array.from(name)[0] : "荔";
+      ui("loginAction").textContent = connected ? "账号管理" : "统一认证";
+      ui("btnLogin").title = connected ? (name || "已登录") + " · 账号管理" : "统一身份认证登录";
+    }
+
+    function controlDownloads() {
+      const busy = state.isDownloading || state.scanning, locked = busy || state.authenticating || state.loadingCourses;
+      const count = state.selectedIds.size;
+      ui("selectedCount").textContent = count;
+      const hidden = count - matchingCourses().filter(c => state.selectedIds.has(c.course_id)).length;
+      ui("hiddenSelection").hidden = !hidden;
+      ui("hiddenSelection").textContent = "含 " + hidden + " 门筛选外的已选课程，可点「仅看已选」核对。";
+      ui("totalCount").textContent = state.courses.length;
+      ui("btnLogin").disabled = locked;
+      ui("refreshCourses").disabled = locked || !state.isLoggedIn;
+      ui("refreshCourses").classList.toggle("busy", state.loadingCourses);
+      ui("btnStart").disabled = busy ? state.stopping : locked || !count || !state.isLoggedIn || !state.downloadDir;
+      ui("btnStart").classList.toggle("cancel", busy);
+      ui("btnStart").querySelector("span").textContent = busy ? state.stopping ? "正在停止…" : "停止下载" :
+        count ? "选择文件（" + count + " 门）" : "请先选择课程";
+      ui("btnOpenFolder").disabled = !state.downloadDir;
+      ui("chooseDir").disabled = locked;
+      document.querySelectorAll(".scope-selector button, .course-actions button, #coursesGrid button").forEach(b => b.disabled = locked);
+      ui("latestTerm").disabled = locked || !state.courses.some(c => c.semester);
+    }
+
+    function matchingCourses() {
+      const query = ui("searchInput").value.trim().toLowerCase(), term = ui("semester").value;
+      return state.courses.filter(c => (!term || c.semester === term) &&
+        (!ui("onlySelected").checked || state.selectedIds.has(c.course_id)) &&
+        [c.name, c.course_code, c.semester, c.course_id].join(" ").toLowerCase().includes(query));
+    }
+
+    function filterCourses() {
+      const grid = ui("coursesGrid"), list = matchingCourses();
+      grid.replaceChildren();
+      if (!list.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        empty.textContent = state.loadingCourses ? "正在读取课程…" : !state.isLoggedIn ? "登录荔园畅课后即可选择课程" :
+          state.courses.length ? "没有匹配的课程" : "暂未获取到课程，请刷新重试";
+        grid.append(empty);
+      }
+      for (const course of list) {
+        const row = document.createElement("button");
+        row.className = "course-row";
+        row.setAttribute("aria-pressed", state.selectedIds.has(course.course_id));
+        row.innerHTML = '<span class="course-check"><svg class="icon" viewBox="0 0 24 24"><use href="#check"/></svg></span>' +
+          '<span class="course-copy"><b></b><small></small></span><span class="term"></span>';
+        row.querySelector("b").textContent = course.name;
+        row.querySelector("small").textContent = [course.course_code, "ID " + course.course_id].filter(Boolean).join("  ·  ");
+        row.querySelector(".term").textContent = course.semester || "";
+        row.title = [course.name, course.course_code, course.semester].filter(Boolean).join(" · ");
+        row.onclick = () => {
+          const selected = state.selectedIds.has(course.course_id);
+          if (selected) state.selectedIds.delete(course.course_id);
+          else state.selectedIds.add(course.course_id);
+          if (ui("onlySelected").checked) return filterCourses();
+          row.setAttribute("aria-pressed", !selected);
+          controlDownloads();
+        };
+        grid.append(row);
+      }
+      controlDownloads();
+    }
+
+    function selectAll(select) {
+      if (select) matchingCourses().forEach(c => state.selectedIds.add(c.course_id));
+      else state.selectedIds.clear();
+      filterCourses();
+    }
+
+    function selectCurrentTerm() {
+      const latest = ui("semester").options[1]?.value;
+      if (!latest) return;
+      state.selectedIds = new Set(state.courses.filter(c => c.semester === latest).map(c => c.course_id));
+      ui("semester").value = latest;
+      ui("searchInput").value = "";
+      ui("onlySelected").checked = false;
+      filterCourses();
+    }
+
+    function setCourses(courses, reset = true) {
+      state.courses = courses || [];
+      const terms = [...new Set(state.courses.map(c => c.semester).filter(Boolean))];
+      ui("semester").replaceChildren(new Option("全部学期", ""), ...terms.map(t => new Option(t,t)));
+      if (reset) {
+        ui("searchInput").value = "";
+        ui("onlySelected").checked = false;
+        state.selectedIds = new Set();
+      } else {
+        state.selectedIds = new Set(state.courses.filter(c => state.selectedIds.has(c.course_id)).map(c => c.course_id));
+      }
+      filterCourses();
+      overview.draw();
+    }
+
+    document.querySelectorAll(".scope-selector button").forEach(button => {
+      button.onclick = () => {
+        state.scope = button.dataset.scope;
+        document.querySelectorAll(".scope-selector button").forEach(b => b.setAttribute("aria-pressed", b === button));
+      };
+    });
+
+    function setDirectory(path) {
+      state.downloadDir = path || "";
+      ui("dirInput").value = ui("dirInput").title = state.downloadDir;
+    }
+
+    let initialized = false;
+    async function initApp() {
+      if (initialized || !window.pywebview?.api) return;
+      initialized = true;
+      state.authenticating = true;
+      try {
+        const res = await window.pywebview.api.get_initial_state();
+        setDirectory(res.download_dir);
+        updateAuthUI(res.is_logged_in, res.user_name);
+        homework.connect(res.is_logged_in);
+        setCourses(res.courses);
+        if (res.is_logged_in && !state.courses.length) refreshCourses();
+      } catch {
+        updateAuthUI(false);
+        homework.connect(false, "无法初始化，请重新登录。");
+      } finally {
+        state.authenticating = false;
+        controlDownloads();
+      }
+    }
+
+    async function chooseDirectory() {
+      try {
+        const path = await window.pywebview.api.choose_directory();
+        if (path) setDirectory(path);
+      } catch { showToast("无法读取目录，请重试"); }
+      controlDownloads();
+    }
+
+    async function triggerLogin() {
+      if (ui("btnLogin").disabled || !window.pywebview?.api) return;
+      document.querySelector('[aria-controls="tasks"]').click();
+      state.authenticating = true;
+      controlDownloads();
+      homework.disconnect();
+      try {
+        const res = await window.pywebview.api.login(ui("rememberLogin").checked);
+        if (res.success) {
+          updateAuthUI(true, res.user_name);
+          setCourses([]);
+          resetProgress();
+          homework.connect(true);
+          refreshCourses();
+        } else {
+          homework.connect(state.isLoggedIn, res.error);
+          showToast("登录未完成，请重试");
+        }
+      } catch {
+        homework.connect(state.isLoggedIn, "登录失败，请重试。");
+      } finally {
+        state.authenticating = false;
+        controlDownloads();
+      }
+    }
+
+    async function refreshCourses() {
+      if (state.loadingCourses || (state.isDownloading || state.scanning) || !state.isLoggedIn) return;
+      state.loadingCourses = true;
+      filterCourses();
+      try {
+        const courses = await window.pywebview.api.get_courses();
+        setCourses(courses, !state.courses.length);
+      } catch { showToast("课程读取失败，请重试"); }
+      finally {
+        state.loadingCourses = false;
+        filterCourses();
+      }
+    }
+
+    function progressValue(id, value) {
+      const percent = Math.min(100, Math.max(0, Number(value) || 0));
+      ui(id).style.width = percent + "%";
+      return percent + "%";
+    }
+
+    function resetProgress() {
+      ui("overallPercentText").textContent = progressValue("overallProgressBar", 0);
+      progressValue("currentProgressBar", 0);
+      ui("overallStatusText").textContent = "等待开始";
+      ui("logTerminal").replaceChildren();
+      ui("downloadSummary").hidden = ui("currentFileSection").hidden = true;
+      for (const id of ["currentFileName", "currentFileSpeed", "courseIndex"]) ui(id).textContent = "";
+    }
+
+    async function toggleDownload() {
+      if (state.isDownloading || state.scanning) {
+        state.stopping = true;
+        controlDownloads();
+        try { await window.pywebview.api.cancel_download(); }
+        catch { state.stopping = false; showToast("无法停止下载，请重试"); controlDownloads(); }
+        return;
+      }
+      if (!state.selectedIds.size || !state.isLoggedIn) return;
+      await overview.pickFiles();
+    }
+
+    window.onDownloadEvent = event => {
+      if (event.type === "scan") ui("overallStatusText").textContent = `正在读取清单 · ${event.current} / ${event.total}`;
+      if (event.type === "progress" && !state.stopping) {
+        ui("overallStatusText").textContent = event.course_name;
+        ui("courseIndex").textContent = event.course_index + " / " + event.total_courses;
+        ui("overallPercentText").textContent = progressValue("overallProgressBar", event.percent);
+        ui("currentFileSection").hidden = !event.current_file;
+        ui("currentFileName").title = ui("currentFileName").textContent = event.current_file || "";
+        const filePercent = progressValue("currentProgressBar", event.file_percent);
+        ui("currentFileSpeed").textContent = event.speed
+          ? event.bytes_total ? filePercent + " · " + event.speed : event.speed
+          : filePercent;
+      } else if (event.type === "log") {
+        addLog(event.message, event.level);
+      } else if (event.type === "finished") {
+        const stopped = state.stopping || event.cancelled;
+        state.isDownloading = state.stopping = false;
+        ui("overallStatusText").textContent = stopped ? "下载已停止" : event.failed ? "下载结束，部分文件未完成" : "下载完成";
+        if (!stopped && !event.failed) ui("overallPercentText").textContent = progressValue("overallProgressBar", 100);
+        ui("currentFileSection").hidden = true;
+        ui("downloadSummary").hidden = false;
+        for (const id of ["downloaded","skipped","failed"]) ui(id).textContent = event[id] || 0;
+        controlDownloads();
+        showToast(ui("overallStatusText").textContent);
+      }
+    };
+
+    function openDownloadFolder() {
+      if (state.downloadDir) window.pywebview.api.open_folder(state.downloadDir);
+    }
+
+    window.addEventListener("pywebviewready", initApp);
+    window.addEventListener("DOMContentLoaded", () => setTimeout(initApp, 200));
+  </script>
+  <script src="overview.js"></script>
+  <script src="tasks.js"></script>
+</body>
+</html>

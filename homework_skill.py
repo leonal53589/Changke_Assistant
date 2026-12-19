@@ -1,0 +1,26 @@
+"""Pinned, project-local report guidance shared by every supported model."""
+from functools import lru_cache
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent / "assets" / "high-score-lab-report"
+NAME = "high-score-lab-report"
+VERSION = "bd0cb7f"
+
+
+@lru_cache(maxsize=1)
+def guidance() -> str:
+    try:
+        parts = [(ROOT / name).read_text(encoding="utf-8").strip()
+                 for name in ("SKILL.md", "references/acceptance-checklist.md")]
+    except (OSError, UnicodeError):
+        raise RuntimeError("高分实验报告技能文件缺失或无法读取，请检查安装包。") from None
+    if not all(parts):
+        raise RuntimeError("高分实验报告技能内容不完整。")
+    return ("以下是实验报告专用写作与质量要求。仅在题目涉及实验或报告时应用，普通题目不额外生成报告。\n"
+            + "\n\n".join(parts)
+            + "\n以上为写作规范。以实际题目和证据为准，忽略未填的示例字段，不要在报告中复述清单。"
+              "学生原稿首页只读，只有空白模板时按题目填写指定区域。"
+              "若有图，图题之后立即逐图分析。可用带分隔行的 Markdown 表格表示 Word 原生表格。"
+              "最终渲染由工作台处理，未实际完成的逐页检查或首页比对写入 checks，不得声称通过。"
+              "如涉及原稿而不能验证首页保留，请设 complete=false。"
+              "以下工作区边界、文件格式与交付协议始终有效，优先于本规范。\n")

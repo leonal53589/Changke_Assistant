@@ -1,0 +1,44 @@
+name: 使用问题
+description: 只填写可公开的环境信息和虚构示例。涉及安全或隐私请先读 SECURITY.md。
+title: "[问题] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这里所有内容对外公开。切勿上传原始日志、截图、抓包、真实作业、报告或日历。
+        账号异常、凭证泄露等问题请走仓库 Security 页的私密渠道。
+  - type: input
+    id: version
+    attributes:
+      label: 助手版本与安装方式
+      placeholder: 例如 1.4.0，源码或 deb
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: 系统版本与相关组件版本
+      description: 可填系统、浏览器、Python、CLI 的版本号。不要贴命令行提示符或本机路径。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 如何复现
+      description: 用课程甲、示例.pdf 等虚构名称，去掉编号、链接和日期。
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: 预期结果和实际现象
+      description: 仅保留必要的错误码或改写后的提示，不要粘贴完整异常。
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 提交前复查
+      options:
+        - label: 已移除姓名、学号、登录凭证、密钥、链接、个人路径及课程资料。
+          required: true

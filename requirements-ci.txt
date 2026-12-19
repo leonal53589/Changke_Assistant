@@ -1,0 +1,18 @@
+# Python 3.12 desktop CI. Exact versions of build tools and direct dependencies.
+# Keep requirements.txt in the resolver so version conflicts fail the build.
+-r requirements.txt
+requests==2.34.2
+playwright==1.64.1
+tqdm==4.70.1
+urllib3==2.6.3
+pywebview==6.2.1
+filelock==4.1.0
+lxml==6.0.2
+olefile==0.47
+python-docx==1.2.0
+reportlab==4.4.7
+Pillow==12.1.1
+pypdf==6.8.0; sys_platform == "win32"
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.9
+pythonnet==3.0.5; sys_platform == "win32"

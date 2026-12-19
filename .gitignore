@@ -1,0 +1,89 @@
+# ==============================================================================
+# Git Ignore Rules for Changke_Fetch (深圳大学荔园畅课资料拉取软件)
+# ==============================================================================
+
+# 1. 个人隐私与会话认证凭证 (CRITICAL PRIVACY)
+.auth_state.json
+*.auth_state.json
+storage_state.json
+.aws/
+.codex/
+.gemini/
+.agents/
+*.pem
+*.p12
+*.pfx
+*.key
+*.har
+*.cookies
+oauth_creds.json
+credentials.json
+
+# 2. 真实下载资料与清单记录 (User Data & Downloads)
+downloads/
+downloads/**
+/course-files/
+待办作业/
+荔园畅课下载/
+Changke_Downloads/
+.tasks.json
+.workflow.lock
+.reminders.json
+.reminders.lock
+.download_manifest.json.lock
+.download-locks/
+*.tmp.json
+运行环境-*.json
+*.ics
+*.sqlite*
+*.db
+changke-diagnostics*
+荔园畅课诊断*
+.env
+.env.*
+!.env.example
+.download_manifest.json
+*.download_manifest.json
+
+# 3. 二进制构建与发布目录 (Build, Dist & Releases)
+build/
+dist/
+releases/
+*.zip
+*.deb
+*.exe
+*.pkg
+*.dmg
+*.msi
+
+# 4. Python 运行时缓存与临时产物 (Python Bytecode & Cache)
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.installed.cfg
+*.egg
+
+# 5. 虚拟环境 (Virtual Environments)
+venv/
+.venv/
+env/
+ENV/
+
+# 6. IDE / 编辑器配置 (Editor & OS Specific)
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 7. 临时文件与探测文件 (Temporary & Probe Files)
+*.tmp
+*.log
+.test_*
+.perm_*
