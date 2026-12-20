@@ -41,7 +41,9 @@ class ProviderTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        # Match the canonical workspace paths used by the application. Windows
+        # runners can expose TEMP through a short directory alias (RUNNER~1).
+        self.root = Path(tmp.name).resolve()
         env = patch.dict(os.environ, {"CHANGKE_STUDENT_NAME": "not-for-probes", "CHANGKE_STUDENT_ID":"not-for-probes",
                                      "CHANGKE_LAB_IMAGE":"not-for-probes"}, clear=True)
         env.start()
