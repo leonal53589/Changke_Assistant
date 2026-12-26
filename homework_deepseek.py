@@ -10,7 +10,7 @@ import requests
 from homework_models import EngineUnavailable
 
 _URL = "https://api.deepseek.com/chat/completions"
-_MODELS = (("deepseek-flash", "DeepSeek Flash"), ("deepseek-v4-pro", "DeepSeek V4 Pro"))
+_MODELS = (("deepseek-flash", "DeepSeek V4.1 Flash"), ("deepseek-v4-pro", "DeepSeek V4 Pro"))
 
 
 def catalog():

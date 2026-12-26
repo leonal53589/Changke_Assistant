@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +39,8 @@ def message(exc: Exception) -> str:
     # requests errors may include signed URLs. Do not persist them or expose them to JS.
     if isinstance(exc, requests.RequestException):
         return "网络请求失败，请检查网络和登录状态。"
+    if isinstance(exc, PermissionError) and (exc.errno is not None or exc.filename is not None):
+        return "本地读写失败，请检查目录权限和剩余空间。"
     if isinstance(exc, (ValueError, RuntimeError, PermissionError)):
         text = str(exc)
         if re.search(r"https?://|(?:authorization|cookie|api[-_]?key|token|signature|x-session-id)\s*[:=]"
@@ -58,7 +61,16 @@ def _save(path: Path, data: dict):
             f.flush()
             os.fsync(f.fileno())
             f.close()
-            temp.replace(path)
+            # Windows readers can briefly hold the current index without FILE_SHARE_DELETE.
+            # Retry just the atomic rename, never the task that produced this snapshot.
+            for delay in (0.01, 0.02, 0.04, 0.08, 0.16, None):
+                try:
+                    temp.replace(path)
+                    break
+                except PermissionError as exc:
+                    if delay is None or getattr(exc, "winerror", None) not in (5, 32, 33):
+                        raise
+                    time.sleep(delay)
         finally:
             f.close()
             temp.unlink(missing_ok=True)

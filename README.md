@@ -95,7 +95,7 @@ Windows 的安装、图形界面和本机沙箱兼容性仍需在目标设备上
 | --- | --- | --- |
 | [Codex CLI](https://developers.openai.com/codex/cli/) | 安装后用 `codex login` 登录，再点「重新检测」 | 读取本机 CLI 可见模型，如 GPT-6.3-Astra、GPT-6.2-Sol。按型号选择 `medium`、`high` 等 |
 | [Gemini CLI](docs/gemini.md) | 需 0.64.0 或更高稳定版，填写本次密钥、设置 `GEMINI_API_KEY` 或使用有权限的组织账号登录 | 3.8 Flash、3.1 Pro Preview、3.5 Flash Lite、3 Flash Preview。按型号支持 `minimal`、`low`、`medium`、`high` |
-| [DeepSeek API](https://api-docs.deepseek.com/guides/thinking_mode/) | 界面输入密钥，或设置 `DEEPSEEK_API_KEY` / `CHANGKE_DEEPSEEK_KEY` | Flash、V4 Pro，可关闭推理或选 `low`、`high`、`max` |
+| [DeepSeek API](https://api-docs.deepseek.com/guides/thinking_mode/) | 界面输入密钥，或设置 `DEEPSEEK_API_KEY` / `CHANGKE_DEEPSEEK_KEY` | [V4.1 Flash](https://api-docs.deepseek.com/updates/)（`deepseek-flash`）、V4 Pro，可关闭推理或选 `low`、`high`、`max` |
 | 兼容 API | 配置下方 Chat Completions 环境变量 | 工作台可指定，也可继承 `CHANGKE_AI_MODEL`。按需发送 `reasoning_effort` |
 
 设置按畅课账号和引擎保存，影响后续调用。账号权限、配额和模型可用性以实际请求为准。生成会将作业要求、相关材料节选、反馈及选填的署名交给所选引擎。**请先确认课程允许使用 AI，并核对材料中的个人信息。** 助手不会把畅课登录会话作为模型输入。

@@ -12,7 +12,7 @@ import requests
 from downloader import Downloader
 from homework_lms import Assignment, Attachment, HomeworkLMS
 from homework_service import HomeworkService
-from homework_workflow import HomeworkWorkflow, delivery_issues, message
+from homework_workflow import HomeworkWorkflow, _save, delivery_issues, message
 from tronclass_client import DownloadableFile
 
 
@@ -23,6 +23,48 @@ class PrivacyTest(unittest.TestCase):
                        "/home" + "/private/file", "api_key=private", "X-Session-Id: private"):
             self.assertNotIn("private", message(RuntimeError(detail)))
         self.assertEqual(message(ValueError("请核对文件")), "请核对文件")
+        self.assertNotIn("private", message(PermissionError(13, "access denied", r"D:\Study\private\data")))
+        self.assertEqual(message(PermissionError("提交未启用")), "提交未启用")
+
+
+class SnapshotTest(unittest.TestCase):
+    @patch("homework_workflow.time.sleep")
+    def test_windows_reader_briefly_blocks_atomic_replace(self, sleep):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".tasks.json"
+            path.write_bytes(b"{}")
+            original = Path.replace
+            failures = [5, 32, 33]
+
+            def busy(temp, dest):
+                self.assertEqual(path.read_bytes(), b"{}")
+                if failures:
+                    error = PermissionError("busy")
+                    error.winerror = failures.pop()
+                    raise error
+                return original(temp, dest)
+
+            with patch.object(Path, "replace", busy):
+                _save(path, {"saved": True})
+            self.assertEqual(sleep.call_count, 3)
+            self.assertEqual(json.loads(path.read_bytes()), {"saved": True})
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    @patch("homework_workflow.time.sleep")
+    def test_persistent_lock_keeps_old_snapshot_and_non_windows_errors_fail_fast(self, sleep):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".jobs.json"
+            path.write_bytes(b"{}")
+            for code, retries in ((5, 5), (None, 0)):
+                error = PermissionError("denied")
+                if code:
+                    error.winerror = code
+                sleep.reset_mock()
+                with patch.object(Path, "replace", side_effect=error), self.assertRaises(PermissionError):
+                    _save(path, {"saved": False})
+                self.assertEqual(sleep.call_count, retries)
+                self.assertEqual(path.read_bytes(), b"{}")
+                self.assertEqual(list(path.parent.iterdir()), [path])
 
 
 class WorkflowTest(unittest.TestCase):
