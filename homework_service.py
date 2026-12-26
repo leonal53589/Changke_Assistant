@@ -1,8 +1,10 @@
 """Desktop background jobs. Automatic runs can sync and generate, never submit."""
 import threading
+import sys
 from copy import deepcopy
 
 import homework_ai
+import homework_antigravity
 import homework_codex
 import homework_deepseek
 import homework_engines
@@ -10,7 +12,9 @@ import homework_evidence
 import homework_gemini
 import homework_models
 import homework_lab
+import homework_environment
 import homework_preferences as preferences
+import homework_usage
 import homework_workspace as workspace
 from config import DEFAULT_DOWNLOAD_DIR
 from homework_lms import HomeworkLMS
@@ -21,11 +25,14 @@ _SYNC = {"sync", "prepare", "auto_on", "auto_generate_on"}
 _SINGLE = {"generate", "generate_text", "revise", "resume", "reuse", "enqueue"}
 _LOCAL = workspace.ACTIONS | {"course_policy", "task_ai"}
 _GENERATE = _SINGLE | {"prepare", "prepare_selected", "auto_generate_on"}
-_ACTIONS = _SYNC | _GENERATE | _LOCAL | preferences.CONFIG | {
+_LAB = {"lab_check", "lab_prepare"}
+_ACTIONS = _LAB | _SYNC | _GENERATE | _LOCAL | preferences.CONFIG | {
+    "usage_price",
     "api_settings", "dequeue",
     "detect", "engine_codex", "engine_api", "engine_off", "auto_generate_off",
     "auto_off", "submit", "cancel", "codex_settings", "test_engine",
     "engine_deepseek", "engine_gemini", "deepseek_settings", "gemini_settings", "reconcile", "restore",
+    "engine_antigravity", "antigravity_settings",
 }
 
 
@@ -41,13 +48,16 @@ class HomeworkService:
         self._lock = threading.Lock()
         self._closed = threading.Event()
         self._worker = None
-        self._busy = self._can_cancel = False
+        self._busy = self._can_cancel = self._testing = False
         self._status = self._error = ""
         self._current = ("", 0, 0)
         self._codex = self._detect()
         self._gemini = self._detect_gemini()
+        self._antigravity = homework_antigravity.detect()
         self._test_result = ""
         self._file_cache = {}
+        self._lab_report = None
+        self._lab_busy = False
         self.workflow.desktop_settings = self._settings
 
     def _detect_gemini(self):
@@ -129,12 +139,14 @@ class HomeworkService:
             self._closed.wait(15 * 60)
 
     def _settings(self, data):
-        return _provider_settings(data, self._codex, self._gemini, self.workflow.deepseek_key, self._test_result)
+        return _provider_settings(data, self._codex, self._gemini, self.workflow.deepseek_key, self._test_result,
+                                  antigravity=self._antigravity)
 
     def state(self):
         with self._lock:
             data = self.workflow.read()
             settings = self._settings(data)
+            settings["lab"].update(diagnostics=self._lab_report, checking=self._lab_busy, linux=sys.platform == "linux")
             tasks = sorted(data["tasks"].values(), key=lambda t: t["due_at"] or "9999")
             for task in tasks:
                 task.setdefault("course_id", int(task["id"].split("-")[0]))
@@ -158,10 +170,11 @@ class HomeworkService:
                 if data["tasks"][job["id"]]["files_changed"]:
                     job["can_reuse"] = False
             return dict(accept_queue=not self._busy or (self._accept_queue and not stopping),
+                        usage=homework_usage.summary(self.workflow.root),
                         tasks=tasks, jobs=jobs, updates=data.get("updates", []), busy=self._busy,
                         error=self._error, root=str(self.workflow.root),
                         last_sync=data["last_sync"], auto=data["auto"], live=self.workflow.live,
-                        can_cancel=self._can_cancel and not stopping, running_id=task_id,
+                        can_cancel=self._can_cancel and not stopping, testing=self._testing, running_id=task_id,
                         queue_index=index, queue_total=total, **settings,
                         progress="正在停止生成…" if stopping else self._status)
 
@@ -189,6 +202,23 @@ class HomeworkService:
             elif (not isinstance(task_id, str) or not isinstance(version, str)
                   or not isinstance(feedback, workspace.WorkspaceImport if action == "import_files" else str)):
                 return {"success": False, "error": "无效的任务参数。"}
+            if action in _LAB:
+                try:
+                    values = preferences.configure("lab_config", feedback)
+                    if action == "lab_prepare" and values["lab_image"] not in ("", "local-python", homework_environment.DEFAULT_IMAGE):
+                        raise ValueError("一键准备仅支持内置实验环境。")
+                except (ValueError, TypeError):
+                    return {"success": False, "error": "实验环境参数无效，请检查名称和修复次数。"}
+            if action == "usage_price":
+                try:
+                    params = preferences.parse_options(feedback, 1024)
+                    if set(params) != {"engine", "model", "input_price", "output_price"}:
+                        raise ValueError("请同时提供模型与输入、输出单价。")
+                    homework_usage.set_price(self.workflow.root, **params)
+                except ValueError as exc:
+                    return {"success": False, "error": str(exc)}
+                self._error = ""
+                return {"success": True}
             if action in preferences.CONFIG or action in ("enqueue", "dequeue", "resume", "reuse"):
                 try:
                     if action in preferences.CONFIG:
@@ -277,11 +307,17 @@ class HomeworkService:
                 prepare = bool(has_engine and enabled)
             policy_sync = prepare and action in _SYNC - {"prepare"}
             self._accept_queue = prepare
-            self._can_cancel = prepare or (
-                action == "test_engine" and engine in ("gemini", "codex"))
+            self._can_cancel = prepare or action in _LAB or (
+                action == "test_engine" and engine in ("gemini", "codex", "antigravity"))
             self.workflow.cancel.clear()
             self._busy = True
+            self._testing = action == "test_engine"
+            self._lab_busy = action in _LAB
+            if action in _LAB or action == "lab_config":
+                self._lab_report = None
             self._status = "正在检测本机 AI 引擎" if action == "detect" else "正在处理作业"
+            if action in _LAB:
+                self._status = "正在准备并验证实验环境" if action == "lab_prepare" else "正在检查环境与依赖"
             if action == "test_engine":
                 self._status = "正在用示例数据生成并核对 Word 报告"
                 task_id, version = settings.get(engine + "_model", ""), settings.get(engine + "_effort", "")
@@ -295,15 +331,29 @@ class HomeworkService:
 
     def _work(self, action, task_id, version, feedback, engine, prepare, policy_sync=False):
         try:
-            if action == "detect":
+            if action in _LAB:
+                import json
+                values = preferences.configure("lab_config", feedback)
+                inspect = homework_environment.prepare if action == "lab_prepare" else homework_environment.diagnose
+                report = inspect(values["lab_image"], cancel=self.workflow.cancel)
+                self.workflow._check_cancel()
+                if action == "lab_prepare" and report["ready"]:
+                    self.workflow.run("lab_config", feedback=json.dumps(
+                        dict(image=report["image"], repairs=values["repairs"])))
+                with self._lock:
+                    self._lab_report = report
+            elif action == "detect":
                 detected = self._detect()
                 gemini = self._detect_gemini()
+                antigravity = homework_antigravity.detect()
                 with self._lock:
                     self._codex, self._gemini = detected, gemini
+                    self._antigravity = antigravity
             elif action == "test_engine":
                 key = {"deepseek":self.workflow.deepseek_key, "gemini":self.workflow.gemini_key}.get(engine)
-                result = homework_engines.test_engine(engine, task_id, version, cancel=self.workflow.cancel,
-                                                       progress=self._progress, api_key=key)
+                with homework_usage.track(self.workflow.root, "probe"):
+                    result = homework_engines.test_engine(engine, task_id, version, cancel=self.workflow.cancel,
+                                                          progress=self._progress, api_key=key)
                 with self._lock:
                     self._test_result = result
             elif action.endswith("_settings"):
@@ -329,7 +379,7 @@ class HomeworkService:
                         self.workflow.jobs.pause(self._manual_group)
                     except Exception as exc:
                         self._error = message(exc)
-                self._busy = self._can_cancel = self._accept_queue = False
+                self._busy = self._can_cancel = self._accept_queue = self._testing = self._lab_busy = False
                 self._status = ""
                 self._current = ("", 0, 0)
                 self._worker = None
@@ -352,7 +402,7 @@ class HomeworkService:
             self.workflow.run("queued", row["id"], row["version"], engine="off")
 
 
-def _provider_settings(data, codex, gemini, deepseek_key=None, test_result=""):
+def _provider_settings(data, codex, gemini, deepseek_key=None, test_result="", *, antigravity=(False, "未选用")):
     """Resolve local choices without invoking any inference service."""
     try:
         env_model, _ = preferences.api_choice(homework_ai.ai_model())
@@ -363,7 +413,7 @@ def _provider_settings(data, codex, gemini, deepseek_key=None, test_result=""):
     api_model = custom or env_model
     api_ready = bool(api_model and api_available)
     lab = homework_lab.lab_capabilities(image=data.get("lab_image"))
-    lab.update(note=lab["error"] or "仅使用本机已有镜像。实验前仍需检查容器服务和工具。",
+    lab.update(note=lab["error"] or ("使用断网的 Linux Python 标准库。" if lab["image"] == "local-python" else "请先检测镜像与工具链。"),
                repairs=data.get("repairs", 0))
     codex_ready, codex_status, models, note = codex
     chosen = effort = ""
@@ -394,7 +444,8 @@ def _provider_settings(data, codex, gemini, deepseek_key=None, test_result=""):
         key_note = "密钥已配置" if has_key else "请填写 API Key"
     except ValueError as exc:
         has_key, key_note = False, str(exc)
-    for provider, (ready, status) in (("deepseek", (has_key, key_note)), ("gemini", gemini)):
+    for provider, (ready, status) in (("deepseek", (has_key, key_note)), ("gemini", gemini),
+                                      ("antigravity", antigravity)):
         choices, info = homework_engines.catalog(provider)
         try:
             m, level = homework_engines.settings(provider, data)
@@ -426,4 +477,5 @@ def cli_routing(data):
     providers.update(t["ai_override"]["engine"] for t in data["tasks"].values() if t.get("ai_override"))
     codex = HomeworkService._detect() if "codex" in providers else (False, "未选用", [], "")
     gemini = homework_gemini.detect() if "gemini" in providers else (False, "未选用")
-    return lambda current: _provider_settings(current, codex, gemini)
+    antigravity = homework_antigravity.detect() if "antigravity" in providers else (False, "未选用")
+    return lambda current: _provider_settings(current, codex, gemini, antigravity=antigravity)

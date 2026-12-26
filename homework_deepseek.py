@@ -7,6 +7,7 @@ import re
 
 import requests
 
+import homework_usage
 from homework_models import EngineUnavailable
 
 _URL = "https://api.deepseek.com/chat/completions"
@@ -43,10 +44,11 @@ def ask(*, system: str, task: dict, model: str, effort: str, api_key=None, limit
     if effort and effort != "none":
         payload["reasoning_effort"] = effort
     try:
-        with requests.Session() as http:
+        with requests.Session() as http, homework_usage.request("deepseek", model) as meter:
             http.trust_env = False
             r = http.post(_URL, json=payload, headers={"Authorization": "Bearer " + secret},
                           timeout=(15, 300), allow_redirects=False)
+            packet = meter.response(r)
     except requests.RequestException:
         raise EngineUnavailable("无法连接 DeepSeek，请检查网络后重试。") from None
     if r.status_code != 200:
@@ -56,7 +58,7 @@ def ask(*, system: str, task: dict, model: str, effort: str, api_key=None, limit
         error = EngineUnavailable if r.status_code in (401, 402, 403, 429) or r.status_code >= 500 else RuntimeError
         raise error(f"DeepSeek 请求失败（HTTP {r.status_code}），{reason}。")
     try:
-        choice = r.json()["choices"][0]
+        choice = packet["choices"][0]
         if choice.get("finish_reason") == "length":
             raise RuntimeError("DeepSeek 输出超长，请拆分任务或降低推理强度。")
         raw = choice["message"]["content"]

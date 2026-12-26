@@ -363,8 +363,9 @@
         <legend>生成引擎</legend>
         <div class="engine-picker">
           <label><input type="radio" name="engine" value="codex"><span>Codex CLI</span></label>
-          <label><input type="radio" name="engine" value="deepseek"><span>DeepSeek API</span></label>
+          <label><input type="radio" name="engine" value="antigravity"><span>Antigravity CLI</span></label>
           <label><input type="radio" name="engine" value="gemini"><span>Gemini CLI</span></label>
+          <label><input type="radio" name="engine" value="deepseek"><span>DeepSeek API</span></label>
           <label><input type="radio" name="engine" value="api" title="设置 CHANGKE_AI_BASE_URL 和所需的 CHANGKE_AI_KEY 后重启应用，可在这里指定模型"><span>兼容 API</span></label>
           <label><input type="radio" name="engine" value="off"><span>仅同步资料</span></label>
         </div>
@@ -375,6 +376,7 @@
           <i></i><span id="engineStatus"></span>
           <button id="engineDetect" class="btn-secondary btn-sm">重新检测</button>
           <button id="engineTest" class="btn-secondary btn-sm" title="用一条固定小题验证当前引擎，不发送作业资料">测试连接</button>
+          <button id="cancelTest" class="btn-secondary btn-sm" hidden>停止测试</button>
         </div>
         <p id="testResult" role="status" hidden></p>
         <div id="providerKeyPanel" hidden>
@@ -412,12 +414,36 @@
         <div id="courseRows" class="scroll" hidden></div>
       </section>
       <section id="workflowSettings" aria-label="生成选项">
+        <details id="usageSettings">
+          <summary>模型用量与费用<span id="usageStatus"></span></summary>
+          <div id="usageSummary"></div>
+          <div id="usageRows" class="scroll"></div>
+          <p>累计本机本账号的生成、修复和连接测试。按当前单价重算历史用量，未计缓存优惠、套餐或赠送额度。实际费用请查服务商账单。</p>
+          <div class="model-fields usage-fields">
+            <label>计价引擎<select id="usageEngine">
+              <option value="codex">Codex CLI</option>
+              <option value="gemini">Gemini CLI</option>
+              <option value="antigravity">Antigravity CLI</option>
+              <option value="deepseek">DeepSeek API</option>
+              <option value="api">兼容 API</option>
+            </select></label>
+            <label>计价模型<select id="usageModel"></select></label>
+            <label>输入单价（元 / 百万 Token）<input id="usageInputPrice" type="text" inputmode="decimal" maxlength="15" autocomplete="off" placeholder="未设置"></label>
+            <label>输出单价（元 / 百万 Token）<input id="usageOutputPrice" type="text" inputmode="decimal" maxlength="15" autocomplete="off" placeholder="未设置"></label>
+          </div>
+          <div class="row">
+            <span id="usageHint" role="status"></span>
+            <button id="usageClear" class="btn-sm">清除单价</button>
+            <button id="usageSave" class="btn-primary btn-sm">保存单价</button>
+          </div>
+        </details>
         <details id="routingPanel">
           <summary>智能路由<span id="routingStatus"></span></summary>
           <p>默认全程使用同一个模型。开启后，每题按所需能力从下列引擎中选一次，作业资料只发送给选中的引擎。本题手动指定的模型优先。</p>
           <label class="auto-switch"><input id="smartRouting" type="checkbox" role="switch">按任务选择引擎</label>
           <div id="routeEngines" class="flow-options" hidden>
             <label><input type="checkbox" value="codex">Codex CLI</label>
+            <label><input type="checkbox" value="antigravity">Antigravity CLI</label>
             <label><input type="checkbox" value="gemini">Gemini CLI</label>
             <label><input type="checkbox" value="deepseek">DeepSeek API</label>
             <label><input type="checkbox" value="api">兼容 API</label>
@@ -437,15 +463,29 @@
         </details>
         <details id="labPanel">
           <summary>隔离实验与自动修复<span id="labStatus"></span></summary>
-          <p>普通生成无需容器。要让助手为 Gemini、DeepSeek 或兼容 API 运行实验，请准备本地 Docker 镜像，Linux 也支持 Podman。镜像需含 Python 3 和项目所需的依赖、Node.js 或编译器。助手不会自动下载镜像。</p>
+          <p>为所有引擎配置独立运行环境。每次运行都与个人目录和网络隔离。Codex 还可使用自己的工作区。</p>
+          <div class="lab-preset" id="localLabChoice">
+            <span><b>隔离 Python</b><small>Linux 标准库 · 使用本机 Bubblewrap，无需下载</small></span>
+            <button id="labLocal" class="btn-secondary btn-sm">启用隔离 Python</button>
+          </div>
+          <div class="lab-preset">
+            <span><b>数据分析与编译环境</b><small>需要 Docker 或 Podman。首次准备将联网构建内置镜像，验证通过后启用。</small></span>
+            <button id="labBuild" class="btn-secondary btn-sm">准备容器环境</button>
+          </div>
           <div class="model-fields">
-            <label>本地镜像名（留空关闭）<input id="labImage" type="text" placeholder="python:3.12-slim" spellcheck="false" autocomplete="off"></label>
+            <label>环境或镜像名（留空关闭）<input id="labImage" type="text" placeholder="python:3.12-slim" spellcheck="false" autocomplete="off"></label>
             <label>实验失败后自动修复<select id="labRepairs">
               <option value="0">不自动修复</option><option value="1">最多 1 次</option><option value="2">最多 2 次</option>
             </select></label>
           </div>
-          <p>修复次数也适用于 Codex CLI 的独立工作区，无需配置镜像。自动修复会把错误日志发给本题模型，可能增加费用。实验数据与运行结果可在「执行记录」查看。</p>
-          <div class="row"><span id="labNote"></span><button id="saveLab" class="btn-primary btn-sm">保存实验设置</button></div>
+          <p>匹配到表格验证规则时，助手会用两组新数据复验程序，再核对报告指标。运行失败、数值不符与报告修正共用次数上限。修复会将错误摘要发给本题模型，可能产生费用。</p>
+          <div id="labReport" class="lab-report" role="status" hidden></div>
+          <p id="labNote"></p>
+          <div class="row lab-actions">
+            <button id="labInspect" class="btn-secondary btn-sm">检测环境</button>
+            <button id="labStop" class="btn-secondary btn-sm" hidden>停止检测</button>
+            <button id="saveLab" class="btn-primary btn-sm">保存实验设置</button>
+          </div>
         </details>
       </section>
       <div class="engine-note">

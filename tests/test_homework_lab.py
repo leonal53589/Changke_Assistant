@@ -9,13 +9,15 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
 from PIL import Image
 
-from homework_lab import (_PROJECT, _result, lab_capabilities, lab_inputs, run_lab,
+from homework_codex import Cancelled
+from homework_lab import (_PROJECT, _result, _wait, lab_capabilities, lab_inputs, run_lab,
                           run_project, validate_image, validate_project)
 
 
@@ -113,7 +115,8 @@ class TestLab(unittest.TestCase):
 
         with (patch.dict(os.environ, env, clear=True),
               patch("homework_lab.sys.platform", platform),
-              patch("homework_lab.shutil.which", side_effect=lambda e: f"/usr/bin/{e}" if e == engine else None),
+              patch("homework_lab.shutil.which", side_effect=lambda e: str(Path("/usr/bin", e).absolute())
+                    if e == engine else None),
               patch("homework_lab.subprocess.run") as cleanup,
               patch("homework_lab.subprocess.Popen", side_effect=start)):
             data = {"sample.csv": b"1,2"}
@@ -152,6 +155,44 @@ class TestLab(unittest.TestCase):
             self.assertTrue(result["error"])
             self.assertTrue(result["attempted"])
             self.assertEqual(result["exit_code"], None if "timeout" in params else params.get("code", 0))
+
+    def test_unknown_dependencies_stop_before_repair_and_do_not_expose_diagnostics(self):
+        for stderr, expected in ((b'CHANGKE_MISSING:["numpy"]', "numpy"),
+                                 (b'CHANGKE_MISSING:["https://private.example"]', "容器"),
+                                 (b"private daemon error", "容器")):
+            with self.subTest(stderr=stderr):
+                result = self.simulate(code=127, stderr=stderr)
+                self.assertFalse(result["ok"] or result["attempted"])
+                self.assertIn(expected, result["error"])
+                self.assertNotIn("private", result["error"])
+
+    def test_cancellation_stops_an_inflight_process_and_prevents_launch(self):
+        stopped = Event()
+        proc = MagicMock()
+
+        def wait(timeout):
+            stopped.set()
+            raise subprocess.TimeoutExpired("test", timeout)
+
+        proc.wait.side_effect = wait
+        with self.assertRaises(Cancelled):
+            _wait(proc, 30, stopped)
+        proc.kill.assert_called_once()
+        with patch("homework_lab.subprocess.Popen") as start, self.assertRaises(Cancelled):
+            run_lab("print(1)", {}, image="lab:1", cancel=stopped)
+        start.assert_not_called()
+
+    def test_outputs_in_the_project_root_are_canonical_and_still_collision_checked(self):
+        project = dict(command="python", entry="src/main.py", files={"src/main.py": "print(1)"},
+                       outputs=["./daily.csv", "./result.json"])
+        output = self.reply(artifacts={"daily.csv": "MQo=", "result.json": "e30="})
+        result = self.simulate(project=project, stdout=output)
+        self.assertEqual(result["artifacts"], {"daily.csv": b"1\n", "result.json": b"{}"})
+        self.assertEqual(self.input["project"]["outputs"], ["daily.csv", "result.json"])
+        for outputs in (["./daily.csv", "Daily.csv"], ["./sample.csv"], ["./../file.csv"],
+                        ["./.hidden.csv"], ["./sub/file.csv"], ["./src"]):
+            with self.assertRaises(ValueError):
+                validate_project(dict(project, outputs=outputs), {"sample.csv": b"1"})
 
     def test_image_option_overrides_environment_and_does_not_accept_flags(self):
         with patch.dict(os.environ, {"CHANGKE_LAB_IMAGE": "user/default:latest"}):

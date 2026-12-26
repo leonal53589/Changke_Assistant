@@ -17,6 +17,7 @@ from filelock import FileLock, Timeout
 
 import homework_ai
 import homework_jobs
+import homework_usage
 import homework_lab
 import homework_vision
 import homework_codex
@@ -290,11 +291,11 @@ class HomeworkWorkflow:
                 elif action == "codex_settings":
                     model, effort = homework_models.validate(task_id, version)
                     self.state.update(codex_model=model, codex_effort=effort)
-                elif action in ("deepseek_settings", "gemini_settings"):
+                elif action.endswith("_settings") and action.removesuffix("_settings") in homework_engines.NAMES:
                     provider = action.removesuffix("_settings")
                     model, effort = homework_engines.validate(provider, task_id, version)
                     self.state.update({provider + "_model": model, provider + "_effort": effort})
-                elif action in ("engine_codex", "engine_api", "engine_off", "engine_deepseek", "engine_gemini"):
+                elif action.startswith("engine_") and action.removeprefix("engine_") in (*homework_engines.ENGINES, "off"):
                     self.state.update(engine=action.removeprefix("engine_"))
                     preferences.pause_automatic(self.state)
                 elif action in ("auto_generate_on", "auto_generate_off"):
@@ -784,7 +785,7 @@ class HomeworkWorkflow:
         return dict(engine=engine, model=model, effort=effort, label=label,
                     endpoint=homework_jobs.digest(homework_ai._endpoint()) if engine == "api" else "",
                     vision=preferences.visual(engine, {"vision": vision}),
-                    image=homework_lab.lab_capabilities(image=state.get("lab_image"))["image"] if engine != "codex" else "",
+                    image=homework_lab.lab_capabilities(image=state.get("lab_image"))["image"],
                     repairs=state.get("repairs", 0))
 
     def _prepare(self, a, courses, prepare, engine, feedback="", force=False, transcribed=False, indices=(),
@@ -814,7 +815,7 @@ class HomeworkWorkflow:
                     raise ValueError(configured["error"])
             if preferences.visual(engine, {"vision": preferences.visual_settings(self.state)}) != profile["vision"]:
                 raise ValueError("图片授权或可用性已变化，请重新生成。")
-            if engine != "codex" and profile["image"] != homework_lab.lab_capabilities(
+            if profile["image"] != homework_lab.lab_capabilities(
                     image=self.state.get("lab_image"))["image"]:
                 raise ValueError("实验镜像已变化，请重新生成。")
         job.start(reuse=reuse, options=options)
@@ -938,19 +939,20 @@ class HomeworkWorkflow:
                 raise ValueError("生成引擎无效。")
             task["model"] = profile["label"]
             args.update(model=profile["model"], effort=profile["effort"], job=job,
+                        verification_guide=task.get("requirements_text", ""),
                         repairs=homework_jobs.repair_limit(profile["repairs"]), cancel=self.cancel)
             if transcribed:
                 args["materials"] = [p for p in materials if not homework_engines.has_images([p])]
                 required_data = [p for p in required_data if p in args["materials"] and p not in scanned]
             if engine == "codex":
-                args.update(progress=self.progress, required_data=required_data, images=images)
+                args.update(progress=self.progress, required_data=required_data, images=images, image=profile["image"])
                 generate = homework_codex.generate
             else:
                 args.update(images=images, image=profile["image"])
                 if engine in homework_engines.NAMES:
                     args.update(engine=engine, progress=self.progress, transcribed=transcribed,
                                 vision_covered=covered,
-                                api_key=self.deepseek_key if engine == "deepseek" else self.gemini_key)
+                                api_key={"deepseek": self.deepseek_key, "gemini": self.gemini_key}.get(engine))
                     generate = homework_engines.generate
                 else:
                     generate = homework_ai.generate
@@ -960,7 +962,8 @@ class HomeworkWorkflow:
             if original["status"] == "ready":
                 _save(self.index, dict(self.state, generating=dict(id=a.id, version=original["version"],
                                                                  model=task["model"])))
-            result = generate(**args)
+            with homework_usage.track(self.root, a.id):
+                result = generate(**args)
             self._check_cancel()
             if not result["files"] and original.get("files"):
                 raise ValueError("未获得新的交付文件。" + " ".join(result["checks"])[:300])

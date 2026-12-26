@@ -11,6 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import homework_usage
 from homework_codex import Cancelled
 from homework_models import EngineUnavailable
 
@@ -164,11 +165,13 @@ def _failure(text: bytes, status=0, use_key=False) -> RuntimeError:
     return EngineUnavailable("Gemini CLI 调用失败，请检查登录、网络、配额和模型权限。")
 
 
-def _answer(raw: bytes, error: bytes, status: int, model: str, secret="") -> str:
-    if status:
-        raise _failure(raw + error, status, bool(secret))
+def _answer(raw: bytes, error: bytes, status: int, model: str, secret="", meter=None) -> str:
     try:
         result = json.loads(raw)
+        if meter is not None:
+            meter.gemini(result, model)
+        if status:
+            raise _failure(raw + error, status, bool(secret))
         if result.get("error"):
             raise _failure(raw, use_key=bool(secret))
         stats = result["stats"]
@@ -182,10 +185,23 @@ def _answer(raw: bytes, error: bytes, status: int, model: str, secret="") -> str
             raise ValueError
         return answer
     except (KeyError, AttributeError, TypeError, ValueError, RecursionError):
+        if status:
+            raise _failure(raw + error, status, bool(secret)) from None
         raise RuntimeError("Gemini CLI 未返回完整的 JSON 响应，请检查 CLI 版本。") from None
 
 
-def _run(args, root, env, payload, timeout, cancel):
+def _stop(process):
+    try:
+        if _WINDOWS:
+            process.kill()  # direct node.exe, relaunch disabled
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait(timeout=5)
+
+
+def _run(args, root, env, payload, timeout, cancel, *, provider="Gemini", stop=_stop):
     # Seekable handles avoid blocking on a full pipe during OAuth checks/cancellation on Windows.
     with (tempfile.TemporaryFile(dir=root) as inp, tempfile.TemporaryFile(dir=root) as out,
           tempfile.TemporaryFile(dir=root) as err):
@@ -201,9 +217,9 @@ def _run(args, root, env, payload, timeout, cancel):
                 if cancel and cancel.is_set():
                     raise Cancelled()
                 if time.monotonic() >= deadline:
-                    raise EngineUnavailable("Gemini CLI 调用超时，已停止本次请求。")
+                    raise EngineUnavailable(f"{provider} CLI 调用超时，已停止本次请求。")
                 if os.fstat(out.fileno()).st_size > 8 * _MIB or os.fstat(err.fileno()).st_size > _MIB:
-                    raise RuntimeError("Gemini CLI 输出超过限制，已停止本次请求。")
+                    raise RuntimeError(f"{provider} CLI 输出超过限制，已停止本次请求。")
                 if process.poll() is not None:
                     out.seek(0)
                     err.seek(0)
@@ -211,14 +227,7 @@ def _run(args, root, env, payload, timeout, cancel):
                 time.sleep(0.15)
         finally:
             if process.poll() is None:
-                try:
-                    if _WINDOWS:
-                        process.kill()  # direct node.exe, relaunch disabled
-                    else:
-                        os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait(timeout=5)
+                stop(process)
 
 
 def _version(cmd, root, env, cancel):
@@ -282,6 +291,7 @@ def ask(*, system: str, task: dict, model: str, effort: str, cancel=None, api_ke
             args = [*cmd, "--prompt", "请只返回 JSON 对象。", "--output-format", "json",
                     "--model", model, "--approval-mode", "default", "--extensions", "none",
                     "--admin-policy", str(root / "deny.toml")]
-            return _answer(*_run(args, root, env, payload, _TIMEOUT, cancel), model, secret)
+            with homework_usage.request("gemini", model) as meter:
+                return _answer(*_run(args, root, env, payload, _TIMEOUT, cancel), model, secret, meter)
     except (OSError, subprocess.SubprocessError):
         raise EngineUnavailable("无法运行 Gemini CLI，请检查安装与 Node.js。") from None

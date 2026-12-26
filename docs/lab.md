@@ -1,14 +1,35 @@
 # 在本机隔离运行实验
 
-如果任务要计算数据、编译程序或绘图，可为 Gemini CLI、DeepSeek 和兼容 API 配置本机 Linux 容器。默认关闭。未配置时仍能生成文本和源码，不能凭模型描述认定实验通过。Codex CLI 使用自己的隔离工作区，无需此镜像。
+在「AI 设置」的「隔离实验与自动修复」中选择运行环境。Antigravity CLI、Gemini CLI、DeepSeek 和兼容 API 可通过助手运行实验。Codex CLI 也有自己的隔离工作区。未启用运行环境时仍能生成文本和源码，不能凭模型描述认定实验通过。
 
-## 启用
+## 选择环境
 
-1. Linux 安装并启动 Docker 或 Podman。助手优先使用 Docker 的本机套接字 `/var/run/docker.sock`，找不到 Docker 命令时使用本机 Podman。Windows 使用 Docker Desktop，切换到 Linux 容器模式，确保 `docker.exe` 在 PATH 中。
-2. 事先准备可信的本地 Linux 镜像。镜像必须有可供普通用户使用的 `python3`。如要运行 Node、C 或 C++，镜像还应包含对应的 `node`、`gcc` 或 `g++` 和所需运行库。绘图、数据分析需要的包也应事先安装。请勿使用来源不明、包含密钥或依赖宿主机挂载的镜像。
-3. 在助手中配置本地镜像名，或在启动前设定环境变量 `CHANGKE_LAB_IMAGE`。显式的账号配置优先。启动助手时应使用同一个终端环境。助手不会自动拉取镜像。
+| 任务 | 选择与操作 |
+| --- | --- |
+| Linux 上只需要 Python 标准库 | 点「启用隔离 Python」。[`local-python`](local-python.md) 使用系统现有的 Bubblewrap 和 systemd 用户服务，不下载镜像。 |
+| Python 数据分析、绘图、Node.js、C 或 C++ | 先启动容器运行时。点「准备容器环境」，首次缺少标准镜像时需要联网。 |
+| 课程指定了库版本或特殊依赖 | 先在本机准备可信的自定义镜像，填写完整镜像名，点「检测环境」。确认项目所需命令和库可用后点「保存实验设置」。 |
 
-假设本机已准备好名为 `student-lab:1` 的镜像，Linux 用户可这样检查镜像并设置环境变量。
+Windows 请先启动 Docker Desktop 的 Linux 容器模式，确认能从 PATH 找到 `docker.exe`。Linux 优先使用 Docker 的本机套接字 `/var/run/docker.sock`，找不到 Docker 命令时才使用本机 Podman。助手不会安装系统软件，也不会在容器启动失败时改在宿主机执行。
+
+「检测环境」只检查本地环境，不联网、不拉镜像、不调用模型。容器自检在隔离环境中运行固定测试，验证 Python、Node.js 与编译器，检查常用包能否导入。自定义镜像至少需要 `python3`。只做 Python 作业时可忽略缺少编译器等可选工具的提示。请勿使用来源不明、包含密钥或依赖宿主机挂载的镜像。
+
+「准备容器环境」只会构建缺失的默认镜像 `changke-student-lab:1.7`。已有镜像会被检查并保留。内置[构建模板](../homework_environment.py)使用 [Debian trixie-slim](https://hub.docker.com/_/debian)，在镜像中安装 Python、Node.js、GCC、G++、中文字体、NumPy、pandas、Matplotlib、SciPy、scikit-learn、Pillow 和 openpyxl。构建可能需要数分钟和较多磁盘空间，20 分钟后超时。构建时只发送固定模板，课程文件和模型提供的安装命令不会加入构建上下文。软件版本取决于构建时的 Debian 仓库。
+
+## 命令行
+
+下列命令无需登录，不会改写工作台账号设置。`--check-lab` 返回检测结果，`--prepare-lab` 会在需要时联网构建标准镜像。指定自定义镜像时两者都只做本机检查。
+
+```bash
+python3 main.py --check-lab --json
+python3 main.py --check-lab --lab-image local-python
+python3 main.py --prepare-lab --lab-image changke-student-lab:1.7
+python3 main.py --check-lab --lab-image student-lab:1 --json
+```
+
+JSON 中的 `lab` 给出运行时、镜像、已验证的命令及版本、可用模块、缺失项和本次是否构建。环境可用时退出码为 0，准备失败或不可用为 1，参数错误为 2。省略 `--lab-image` 时先读取环境变量 `CHANGKE_LAB_IMAGE`，为空时检查标准镜像。
+
+实际生成时默认关闭实验。可在工作台中启用，或在启动前设定环境变量 `CHANGKE_LAB_IMAGE`。已保存的账号配置优先，包括明确关闭实验。Linux 用户可在同一终端中设置名为 `student-lab:1` 的自定义镜像。
 
 ```bash
 docker image inspect student-lab:1
@@ -22,7 +43,9 @@ docker image inspect student-lab:1
 $env:CHANGKE_LAB_IMAGE = 'student-lab:1'
 ```
 
-界面检测只确认名称格式和运行时程序是否存在。运行时才会确认服务、镜像与依赖是否可用。如果本机容器服务无法访问，助手不会切换到宿主机执行。请先检查服务和当前用户权限。
+## 运行前发现缺少依赖时
+
+运行器在隔离环境中检查 Python 入口和已引用的本地模块中的顶层导入，以及部分 Node.js 的静态引用。若缺少模块，先核对导入名，再准备含所需依赖的镜像。依赖未就绪时不会把这次检查当作代码运行失败来消耗自动修复次数。可选导入、动态加载、系统共享库和个别编译依赖仍可能在实际运行时才报错。
 
 ## 哪些材料能用于计算
 
@@ -52,7 +75,7 @@ $env:CHANGKE_LAB_IMAGE = 'student-lab:1'
 
 - 命令限定为 `python`、`node`、`gcc`、`g++`。程序在项目根目录运行。C17 与 C++17 分别编译工程中的全部相应源文件并运行，项目需只有一个主函数。最多 32 个源码文件、合计 256 KiB、相对路径最多 8 层。没有自由命令行参数或交互输入。
 - 每次运行限 30 秒、1 个 CPU、512 MiB 内存和 32 个进程。容器断网、只读根文件系统、非特权用户，项目和数据经标准输入发送。临时目录上限 64 MiB，编译型项目另有 16 MiB 的二进制运行目录。不会挂载课程目录或用户主目录。
-- 关键指标应打印到标准输出。单次日志上限 16 KiB。需回收的文件必须在 `outputs` 声明，并写入工作区根目录。允许 PNG、JPEG、CSV、TSV、TXT、JSON，最多 8 份、合计 4 MiB。图片重新编码，文本使用 UTF-8。仅声明产物可供后续排版和交付引用。
+- 关键指标应打印到标准输出。单次日志上限 16 KiB。需回收的文件必须在 `outputs` 声明，并写入工作区根目录。例如 `daily.csv` 和 `./daily.csv` 指向同一文件，不能重复声明。允许 PNG、JPEG、CSV、TSV、TXT、JSON，最多 8 份、合计 4 MiB。图片重新编码，文本使用 UTF-8。仅声明产物可供后续排版和交付引用。
 - 非零退出码、超限、缺失产物和无有效输出均不算通过。请对照实际运行记录、提交源码和图表复核结果。程序运行成功只表示程序正常结束，数据选择和结论仍需本人确认。
 
-实验程序在本机容器中计算。提供给模型的任务材料、源码、日志和结果摘要仍会经所选 AI 服务处理。请先移除无关个人信息和敏感数据。
+实验程序在本机的隔离环境中计算。提供给模型的任务材料、源码、日志和结果摘要仍会经所选 AI 服务处理。请先移除无关个人信息和敏感数据。

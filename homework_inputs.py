@@ -11,7 +11,6 @@ import re
 import stat
 from zipfile import ZipFile
 
-from config import canonical_directory
 from homework_materials import _safe_member, _workbook, _zip_entries, _zip_read
 
 
@@ -89,6 +88,8 @@ def safe_input_name(name):
 
 @contextmanager
 def _source(path, limit):
+    # Environment diagnostics don't need a campus session or a download directory.
+    from config import canonical_directory
     canonical_directory(path.parent)
     before = path.lstat()
     if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or not 0 < before.st_size <= limit

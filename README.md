@@ -1,12 +1,14 @@
 # 荔园畅课助手
 
-**1.6.0 公开测试版** · Windows 10/11 x64 · Ubuntu / Debian 桌面 · [MIT](LICENSE)
+**1.7.0 公开测试版** · Windows 10/11 x64 · Ubuntu / Debian 桌面 · [MIT](LICENSE)
 
 面向深圳大学学生的非官方荔园畅课桌面助手。查看近期截止的作业、跟踪要求变化、按文件下载资料，也可以用 AI 生成和修改实验报告，查询本人的提交记录。助手仅提供学生个人学习功能，无教师管理功能。
 
 **查待办和下载资料无需配置 AI。新账号默认关闭自动生成。「已生成」表示文件保存在本机。默认启动时，助手不会向畅课上传文件或提交作业。**
 
 [安装与打包](docs/platforms.md) · [数据与隐私](docs/privacy.md) · [更新记录](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
+
+[连接 Antigravity CLI](docs/antigravity.md) · [配置实验环境](docs/lab.md) · [查看验证依据](docs/verification.md) · [估算模型费用](docs/usage.md)
 
 ![学业总览示例，显示近期截止、日历和课程更新](docs/images/overview.png)
 
@@ -74,13 +76,27 @@ Windows 的安装、图形界面和本机沙箱兼容性仍需在目标设备上
 
 ### 排队、恢复和实验复用
 
-从 1.5.0 升级后可直接使用本机已有的工作区。实验运行和图片处理按需开启。
+从 1.6.0 升级后可继续使用原工作区。启动新实验前，请检查已有的自动生成、模型和实验设置。升级前未记录的用量无法补算。
 
 1. 只配置你要用的一家引擎。默认每份作业使用一个模型，实验修复和报告也沿用它。智能路由默认关闭。开启后勾选允许接收材料的引擎，助手按看图能力、工程需求和默认偏好在开始前选一次。本题单独指定的模型优先。调用失败会提示原因，不会转给其他厂商。
-2. 在「我的作业」点「加入队列」。助手按账号记录进度，串行生成，可在另一题运行时继续添加任务或移除等待项。含个人材料的作业请单独启动。停止或重启后，在「队列」点「从断点继续」。已经发出的请求可能产生费用，未收到结果的阶段可能重新请求。
-3. 需要实测时，在「AI 设置」展开「隔离实验与自动修复」。Codex CLI 使用自己的工作区，其他三种引擎可配置[本机实验容器](docs/lab.md)。确认退出码、输入清单和实际输出。自动修复默认 0 次，选 1 或 2 次后会将错误反馈给原模型，可能增加费用。编译或运行失败才有修复依据，隔离环境不可用时先检查本机配置。
+2. 需要实测时，先按下方说明设置隔离环境。确认本题材料完整，选好修复次数。
+3. 在「我的作业」点「加入队列」。助手按账号记录进度，串行生成，可在另一题运行时继续添加任务或移除等待项。含个人材料的作业请单独启动。停止或重启后，在「队列」点「从断点继续」。已经发出的请求可能产生费用，未收到结果的阶段可能重新请求。
 4. 实验成功后即保存输出。若写报告时断网，可从队列继续。若只要调整报告，点「复用实验结果」并填写修改意见。助手会核对题目、已选文件和材料摘要，保留已验证的结果并请原模型写新版本。改动代码或数据后请重新生成并运行。
 5. 要做脚本集成，先用 `python3 main.py --status --json` 查看本机状态，再按需调用 `--resume` 或 `--reuse`。详见[命令行工作流](docs/cli.md)。
+
+### 实验怎么验证
+
+在「AI 设置」展开「隔离实验与自动修复」。五种引擎都可以使用同一套[实验环境](docs/lab.md)。每个任务只需选一个引擎。
+
+| 你的实验 | 操作 |
+| --- | --- |
+| Linux 上的 Python 标准库任务 | 点「启用隔离 Python」。需要 [Bubblewrap 和 systemd 用户服务](docs/local-python.md)，无需下载镜像。 |
+| Python 数据分析、绘图、Node.js、C 或 C++ | Windows 启动 Docker Desktop 的 Linux 容器模式，Linux 启动 Docker 或 Podman。点「准备容器环境」，缺少标准镜像时会联网构建。 |
+| 已有可信的课程镜像 | 填写本地镜像名，点「检测环境」检查工具与常用模块，确认后保存。检测不会下载镜像。 |
+
+启用后，助手在隔离环境运行程序。对可识别的单列统计、二分类指标或按日用电量题，助手自行计算参考值，用原始输入和另外两组新数据分别测试，再核对报告中的关键指标。未匹配规则时，请自行检查算法和结论。具体范围见[独立验证与自动修复](docs/verification.md)。
+
+自动修复默认关闭。选择 1 或 2 次后，助手会把运行错误、数值偏差或报告矛盾反馈给原模型，再检查修改结果。缺少运行环境或依赖时，请先处理环境提示。修复和重写会产生额外模型请求。在「AI 设置」展开「模型用量与费用」，填写每百万输入、输出 Token 的人民币单价即可查看[费用估算](docs/usage.md)。未知用量和未设置单价的请求单列，实际费用以服务商账单为准。
 
 ### 批量与自动生成
 
@@ -91,18 +107,19 @@ Windows 的安装、图形界面和本机沙箱兼容性仍需在目标设备上
 
 ### 引擎与模型
 
-| 引擎 | 认证 | 可选模型与强度 |
-| --- | --- | --- |
-| [Codex CLI](https://developers.openai.com/codex/cli/) | 安装后用 `codex login` 登录，再点「重新检测」 | 读取本机 CLI 可见模型，如 GPT-6.3-Astra、GPT-6.2-Sol。按型号选择 `medium`、`high` 等 |
-| [Gemini CLI](docs/gemini.md) | 需 0.64.0 或更高稳定版，填写本次密钥、设置 `GEMINI_API_KEY` 或使用有权限的组织账号登录 | 3.8 Flash、3.1 Pro Preview、3.5 Flash Lite、3 Flash Preview。按型号支持 `minimal`、`low`、`medium`、`high` |
-| [DeepSeek API](https://api-docs.deepseek.com/guides/thinking_mode/) | 界面输入密钥，或设置 `DEEPSEEK_API_KEY` / `CHANGKE_DEEPSEEK_KEY` | [V4.1 Flash](https://api-docs.deepseek.com/updates/)（`deepseek-flash`）、V4 Pro，可关闭推理或选 `low`、`high`、`max` |
-| 兼容 API | 配置下方 Chat Completions 环境变量 | 工作台可指定，也可继承 `CHANGKE_AI_MODEL`。按需发送 `reasoning_effort` |
+| 引擎 | 认证 | 可选模型与强度 | 题图输入 |
+| --- | --- | --- | --- |
+| [Codex CLI](https://developers.openai.com/codex/cli/) | 安装后用 `codex login` 登录，再点「重新检测」 | 读取本机 CLI 可见模型，如 GPT-6.3-Astra、GPT-6.2-Sol。按型号选择 `medium`、`high` 等 | 筛选后的图片 |
+| [Antigravity CLI](docs/antigravity.md) | 安装 `agy` 1.6.4 或更高稳定版。用 `agy login --status` 检查系统密钥环登录 | Gemini Helium、Hydrogen，支持 `low`、`medium`、`high`、`xhigh` | OCR 或手动转录 |
+| [Gemini CLI](docs/gemini.md) | 需 0.64.0 或更高稳定版，填写本次密钥、设置 `GEMINI_API_KEY` 或使用有权限的组织账号登录 | 3.8 Flash、3.1 Pro Preview、3.5 Flash Lite、3 Flash Preview。按型号支持 `minimal`、`low`、`medium`、`high` | 可选原图或转录 |
+| [DeepSeek API](https://api-docs.deepseek.com/guides/thinking_mode/) | 界面输入密钥，或设置 `DEEPSEEK_API_KEY` / `CHANGKE_DEEPSEEK_KEY` | [V4.1 Flash](https://api-docs.deepseek.com/updates/)（`deepseek-flash`）、V4 Pro，可关闭推理或选 `low`、`high`、`max` | OCR 或手动转录 |
+| 兼容 API | 配置下方 Chat Completions 环境变量 | 工作台可指定，也可继承 `CHANGKE_AI_MODEL`。按需发送 `reasoning_effort` | 服务支持时可选原图，或转录 |
 
 设置按畅课账号和引擎保存，影响后续调用。账号权限、配额和模型可用性以实际请求为准。生成会将作业要求、相关材料节选、反馈及选填的署名交给所选引擎。**请先确认课程允许使用 AI，并核对材料中的个人信息。** 助手不会把畅课登录会话作为模型输入。
 
 - **程序和图片**。Codex 可以在隔离工作区查看筛选后的图片和数据、编写并验证多文件项目。CLI 需要联网调用模型，工作区内执行的命令禁止联网。请检查最终运行记录，确认程序能在目标环境运行。Windows 需要支持的 Codex 沙箱，无法隔离时不会降级为无限制运行。
-- **多文件与实验**。Gemini、DeepSeek 和兼容 API 可返回多文件工程。助手检查文件、入口和命令，在一次性容器运行 Python、Node、C 或 C++，将实际退出码和输出反馈给同一模型。支持在 ZIP 中保留工程子目录，在报告中引用实验生成的图片。模型没有本机任意终端权限。
-- **题图与扫描件**。Gemini 和支持看图的兼容 API 可分别开启原图输入。DeepSeek 可用本机 Tesseract 识别文字，也可手动核对转录。OCR 无法保证读懂图表和公式。详见[图片处理](docs/vision.md)。硬件观测和现场截图需本人提供。
+- **多文件与实验**。启用实验环境后，助手可重新运行 Codex 交付的源码。其他四种引擎通过结构化请求提供多文件工程，由助手检查文件、入口和命令并执行。支持在 ZIP 中保留工程子目录，在报告中引用实验生成的图片。
+- **题图与扫描件**。可用本机 Tesseract 识别文字，也可手动核对转录。OCR 无法保证读懂图表和公式。详见[图片处理](docs/vision.md)。硬件观测和现场截图需本人提供。
 - **格式与模板**。支持生成 DOCX、PDF、文本、源码和 ZIP。实验报告使用内置提示词和报告自检清单，支持可编辑表格、图题和逐图分析检查。文件名含「原稿」「初稿」「草稿」或 `draft` 的 DOCX 仅开放明确首页分页符后的填写位置。请逐页核对原件，程序只能检查部分明确的格式要求和文件名占位符。
 
 <details>
@@ -112,13 +129,13 @@ Windows 的安装、图形界面和本机沙箱兼容性仍需在目标设备上
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `CHANGKE_CODEX_BIN`、`CHANGKE_GEMINI_BIN` | 桌面找不到 CLI 时指定可执行文件绝对路径 |
+| `CHANGKE_CODEX_BIN`、`CHANGKE_ANTIGRAVITY_BIN`、`CHANGKE_GEMINI_BIN` | 桌面找不到 CLI 时指定对应可执行文件的绝对路径 |
 | `CHANGKE_CODEX_MODEL`、`CHANGKE_CODEX_EFFORT` | 尚未保存 Codex 设置时的默认模型和强度 |
 | `CHANGKE_CODEX_TIMEOUT` | Codex 单项超时秒数，默认 1200，可设 1 至 7200 |
 | `CHANGKE_CODEX_PYTHON_ENV` | 只读开放独立 Conda 环境的解释器和依赖目录。请使用不含个人文件的可信环境绝对路径 |
 | `CHANGKE_AI_MODEL`、`CHANGKE_AI_BASE_URL`、`CHANGKE_AI_KEY` | 兼容 API 的模型名、HTTPS 根地址和服务密钥。本机可用 `http://127.0.0.1:8000/v1`。只配置模型和密钥时使用 `https://api.openai.com/v1` |
 | `CHANGKE_STUDENT_NAME`、`CHANGKE_STUDENT_ID` | 可选，提供给所选引擎用于填表和文件命名 |
-| `CHANGKE_LAB_IMAGE` | Linux Docker / Podman 或 Windows Docker Desktop 的本地 Linux 镜像。默认关闭，账号设置优先。运行依赖见[实验说明](docs/lab.md) |
+| `CHANGKE_LAB_IMAGE` | 本地 Linux 容器镜像名，或 Linux 专用的 `local-python`。默认关闭，账号设置优先。运行依赖见[实验说明](docs/lab.md) |
 
 - 课件可提取 DOC、DOCX、PPTX、PDF 和常见文本。作业还支持 ZIP、RAR 中的部分文件。优先读取作业，按文件名匹配至多三份相关课件，默认文字预算 5 万字符。
 - Codex 最多接收 32 个筛选后的文件副本，共 16 MiB。交付至多 32 个文件，渲染后合计最多 32 MiB。使用独立配置，不加载个人 `config.toml`，不向模型提供提交工具。
@@ -134,16 +151,20 @@ Windows 的安装、图形界面和本机沙箱兼容性仍需在目标设备上
 
 ## 命令行
 
-在已安装依赖的 Python 环境中运行。Windows 可用 `.\.venv\Scripts\python.exe` 替换 `python3`。
+在已安装依赖的 Python 环境中运行。Windows 可用 `.\.venv\Scripts\python.exe` 替换 `python3`。下列各行按需选择，`--test-engine` 会向对应模型发送合成题，可能消耗额度。
 
 ```bash
 python3 main.py --todos
 python3 main.py --course-ids 123,456 --no-homework -d ./course-files
+python3 main.py --check-lab --json
+python3 main.py --usage --json
+python3 main.py --test-engine --engine antigravity --model gemini-helium --effort high
 python3 main.py --test-engine --engine gemini --model gemini-3.8-flash --effort high
 python3 main.py --test-engine --engine deepseek --model deepseek-flash --effort high
 python3 main.py --generate 123-456 --engine codex --model gpt-6.2-sol --effort medium --feedback '补充对照实验'
 ```
 
+- `--check-lab` 检测环境，`--usage` 读取本地用量，两者均无需登录和模型调用。
 - `--todos` 同步待办和资料，不调用模型。单项生成时将 `123-456` 换成同步得到的课程及活动编号。`--prepare --engine codex` 跳过设为仅手动的课程和附有个人材料的作业。`medium` 可简写为 `mid`。单项生成默认沿用本题模型，命令行显式指定的引擎或模型优先，参数不会改写桌面引擎设置，`main.py` 不提供提交操作。
 - 文字引擎遇到图片或没有文字层的 PDF 时，请先阅读原件，使用 `--generate` 时同时提供 `--confirm-transcription` 和包含完整转录的 `--feedback`。
 - `--course-ids` 可配合 `--no-courseware` 或 `--no-homework` 限定下载内容。`--all` 选择全部课程，命令行批量下载没有桌面的文件勾选步骤，可能下载大文件。`--relogin` 强制重新认证，`--help` 查看完整选项。
@@ -152,7 +173,7 @@ python3 main.py --generate 123-456 --engine codex --model gpt-6.2-sol --effort m
 
 默认在 `.auth_state.json` 保存可复用的登录 Cookie。侧栏账号菜单可「退出并清除本机登录」或「导出运行环境」。界面输入的模型密钥只供本次运行，CLI 登录由对应工具管理。退出或卸载会保留下载资料、生成文件和任务记录。请勿公开登录文件、真实课件、作业或日历。
 
-`CHANGKE_DATA_DIR` 指定登录状态目录，`CHANGKE_DOWNLOAD_DIR` 指定下载和待办工作区根目录。桌面临时更改下载路径只影响手动下载，命令行 `-d` 可另建工作区。`待办作业/<账号编号>/<课程ID-活动ID>/` 下的 `资料/` 保存平台附件，`个人材料/` 保存导入副本，`交付/` 按版本保存结果。请保留账号目录下的 `.tasks.json`、`.jobs.json`、`.experiments/` 和对应锁文件。详见[数据保存与清理](docs/privacy.md)。
+`CHANGKE_DATA_DIR` 指定登录状态目录，`CHANGKE_DOWNLOAD_DIR` 指定下载和待办工作区根目录。桌面临时更改下载路径只影响手动下载，命令行 `-d` 可另建工作区。`待办作业/<账号编号>/<课程ID-活动ID>/` 下的 `资料/` 保存平台附件，`个人材料/` 保存导入副本，`交付/` 按版本保存结果。请保留账号目录下的 `.tasks.json`、`.jobs.json`、`.experiments/`、`.usage.json` 和对应锁文件。详见[数据保存与清理](docs/privacy.md)。
 
 ## 开发与许可
 
@@ -163,6 +184,6 @@ python3 scripts/test_release.py -v
 python3 scripts/build_source.py --check
 ```
 
-默认离线测试无需真实账号或密钥。安装 Chromium 后可设置 `CHANGKE_TEST_UI=1` 运行界面测试，Gemini CLI 另有[离线参数验证](docs/gemini.md#离线验证)。提交改动前请阅读[贡献指南](CONTRIBUTING.md)。[桌面 CI](.github/workflows/desktop.yml) 构建候选文件，发布前按[实机清单](docs/manual-checklist.md)和[发行说明](docs/releasing.md)复核。
+默认离线测试无需真实账号或密钥。安装 Chromium 后可设置 `CHANGKE_TEST_UI=1` 运行界面测试。可选实测见 [Antigravity CLI](docs/antigravity.md#开发者离线验证)、[Gemini CLI](docs/gemini.md#离线验证) 和 [Linux 隔离 Python](docs/local-python.md#离线实测)。提交改动前请阅读[贡献指南](CONTRIBUTING.md)。[桌面 CI](.github/workflows/desktop.yml) 构建候选文件，发布前按[实机清单](docs/manual-checklist.md)和[发行说明](docs/releasing.md)复核。
 
 项目代码采用 [MIT 许可证](LICENSE)。内置的[报告自检清单与提示词](https://github.com/hanyu0510/SZU-CS-high-score-lab-report-skill/tree/bd0cb7f52b1074853e18bd40bb09e9261368ea07)来自 hanyu0510 的 SZU 高分实验报告 Skill，保留[独立 MIT 许可](assets/high-score-lab-report/LICENSE)及[版本记录](assets/high-score-lab-report/SOURCE.md)。无需全局安装。提交接口参考 [TronClass CLI](https://github.com/YuJun-BO2/tronclass-cli-ts)。第三方依赖及课程材料的权利归各自权利人。

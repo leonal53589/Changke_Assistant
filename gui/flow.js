@@ -21,6 +21,103 @@ function taskFlow({read, text, action, locate, showSection, jobFor, formatDate, 
   const lab = () => ({image:$("labImage").value.trim(), repairs:Number($("labRepairs").value)});
   const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 
+  let pricing = {};
+  const engineField = $("usageEngine"), modelField = $("usageModel");
+  const prices = [$("usageInputPrice"), $("usageOutputPrice")];
+  const amount = n => n > 0 && n < 0.000001 ? "< ¥0.000001" :
+    "¥" + n.toLocaleString("zh-CN", {minimumFractionDigits:2,maximumFractionDigits:6});
+  function usageLabel(row) {
+    if (!row?.calls) return "暂无调用";
+    const missing = (row.unknown_calls || 0) + (row.unpriced_calls || 0);
+    const cost = missing < row.calls ? (missing ? "部分估算 " : "估算 ") + amount(row.cost) :
+      row.unknown_calls === row.calls ? "用量未知" : "暂无单价";
+    return row.calls + " 次 · " + cost;
+  }
+  function tokenLabel(row) {
+    const known = row.calls > row.unknown_calls;
+    return [known && ("输入 " + row.input_tokens.toLocaleString("zh-CN") +
+      " / 输出 " + row.output_tokens.toLocaleString("zh-CN") + " Token"),
+      row.unknown_calls && row.unknown_calls + " 次用量未知",
+      row.unpriced_calls && row.unpriced_calls + " 次未设单价"].filter(Boolean).join(" · ");
+  }
+
+  function usagePanel(board,disabled) {
+    const u = board.usage || {}, rows = u.models || [];
+    $("usageStatus").textContent = u.warning ? "记录不完整" : usageLabel(u);
+    const summary = $("usageSummary");
+    const probes = u.tasks?.find(row=>row.task_id==="probe")?.calls;
+    summary.textContent = u.warning || (u.calls ? tokenLabel(u) +
+      (probes ? " · 含 " + probes + " 次连接测试" : "") : "首次调用后将在这里显示用量。");
+    const snapshot = JSON.stringify(rows);
+    if (pricing.snapshot !== snapshot) {
+      pricing.snapshot = snapshot;
+      const list = $("usageRows");
+      list.replaceChildren();
+      const engines = new Map(Array.from(engineField.options, opt=>[opt.value,opt.text]));
+      for (const row of rows.filter(r=>r.calls)) {
+        const entry = text("div","","usage-entry");
+        entry.append(text("strong",engines.get(row.engine) + " · " + (row.model || "默认模型")),
+          text("span",usageLabel(row)),text("small",tokenLabel(row)));
+        list.append(entry);
+      }
+    }
+    if (!pricing.initialized && board.engine) {
+      engineField.value = board.engine === "off" ? "codex" : board.engine;
+      pricing.initialized = true;
+    }
+    const engine = engineField.value;
+    const current = board[engine+"_model"] || "";
+    const ids = Array.from(new Set([current, ...(board[engine+"_models"]||[]).map(m=>m.id),
+      ...rows.filter(r=>r.engine===engine).map(r=>r.model), ...(engine==="codex" ? [""] : [])]))
+      .filter(id=>id || engine==="codex");
+    const options = JSON.stringify([engine,ids]);
+    if (pricing.options !== options) {
+      const last = modelField.value;
+      modelField.replaceChildren(...ids.map(id=>new Option(id || "CLI 默认模型",id)));
+      if (!ids.length) modelField.add(new Option("请先配置模型",""));
+      else if (pricing.engine === engine && ids.includes(last)) modelField.value = last;
+      pricing.options = options;
+      pricing.engine = engine;
+    }
+    const model = modelField.value;
+    const row = rows.find(r=>r.engine===engine && r.model===model);
+    const rates = [row?.input_price,row?.output_price];
+    const saved = JSON.stringify([engine,model,...rates]);
+    if (pricing.saved !== saved) {
+      prices.forEach((field,i)=>field.value = rates[i] == null ? "" : String(rates[i]));
+      pricing.saved = saved;
+    }
+    const valid = prices.every(field=>/^\d+(?:\.\d{1,6})?$/.test(field.value.trim()) && Number(field.value)<=1000000);
+    const dirty = prices.some((field,i)=>field.value.trim() !== String(rates[i] ?? ""));
+    for (const field of [modelField,...prices]) field.disabled = disabled || !ids.length;
+    $("usageSave").disabled = disabled || !ids.length || !dirty || !valid;
+    $("usageClear").disabled = disabled || rates[0] == null;
+    $("usageHint").textContent = !ids.length ? "先在引擎设置中保存模型。" :
+      dirty && !valid ? "两项单价均需在 0 至 100 万元之间，最多六位小数。" :
+      dirty ? "单价尚未保存" : rates[0] == null ? "未设单价时仅记录用量。" : "已按保存的单价估算。";
+  }
+  function setPrice(clear) {
+    return action("usage_price",null,JSON.stringify({
+      engine:engineField.value, model:modelField.value,
+      input_price:clear ? "" : prices[0].value.trim(), output_price:clear ? "" : prices[1].value.trim()
+    }));
+  }
+  $("usageSave").onclick = () => setPrice(false);
+  $("usageClear").onclick = () => setPrice(true);
+
+  function taskUsage(board,task) {
+    const row = task && board.usage?.tasks?.find(r=>r.task_id === task.id);
+    const container = $("taskRuns");
+    let item = container.querySelector(".task-usage");
+    if (!row) return item?.remove();
+    if (!item) {
+      item = text("div","","task-usage");
+      container.prepend(item);
+    }
+    const line = "本题累计 · " + usageLabel(row) + " · " + tokenLabel(row);
+    if (item.textContent !== line) item.textContent = line;
+  }
+
   // A background refresh must preserve drafts until the corresponding setting changes.
   function preferences() {
     const {board:b, disabled} = read();
@@ -43,6 +140,7 @@ function taskFlow({read, text, action, locate, showSection, jobFor, formatDate, 
     settings = {route, image, env};
     const next = routing(), missing = next.enabled && !next.engines.length;
     for (const control of $("workflowSettings").querySelectorAll("input,select")) control.disabled = disabled;
+    usagePanel(b,disabled);
     $("routeEngines").hidden = !next.enabled;
     $("routeNote").textContent = !next.enabled ? "使用默认模型或为本题指定模型。" :
       missing ? "请选择至少一个允许接收资料的引擎。" :
@@ -53,10 +151,29 @@ function taskFlow({read, text, action, locate, showSection, jobFor, formatDate, 
       "已开启 · " + route.engines.length + " 个引擎" : "关闭";
     $("visionStatus").textContent = !same(vision(), image) ? "待保存" :
       [image.gemini && "Gemini", image.api && "兼容 API", image.ocr && "本地 OCR"].filter(Boolean).join(" · ") || "默认";
-    const container = !b.lab?.enabled ? "未配置镜像" : !b.lab.ready ? "未就绪" : "已配置镜像";
+    const container = !b.lab?.enabled ? "未启用" : !b.lab.ready ? "未就绪" :
+      env.image === "local-python" ? "隔离 Python 已启用" : "已配置镜像";
     $("labStatus").textContent = !same(lab(), env) ? "待保存" : container +
       (env.repairs ? " · 最多修复 " + env.repairs + " 次" : "");
-    $("labNote").textContent = lab().image !== env.image ? "保存后将检查本地运行环境。" : b.lab?.note || "";
+    const info = b.lab?.diagnostics, checking = b.lab?.checking;
+    $("localLabChoice").hidden = !b.lab?.linux;
+    for (const id of ["labLocal","labBuild","labInspect"]) $(id).disabled = disabled;
+    $("labStop").hidden = !checking;
+    $("labStop").disabled = !b.can_cancel;
+    $("labNote").textContent = checking ? b.progress : lab().image !== env.image ?
+      "检查通过后请保存自定义镜像，留空检测内置镜像。" : b.lab?.note || "";
+    const report = $("labReport");
+    report.hidden = !info;
+    report.replaceChildren();
+    if (info) {
+      report.classList.toggle("lab-warning",!info.ready);
+      report.append(text("b",info.image + " · " + (info.ready ? "环境可用" : "未就绪")));
+      report.append(text("div",info.message || info.error));
+      const versions = Object.entries(info.versions || {}).map(([key,v])=>key+" "+v);
+      if (versions.length) report.append(text("small",versions.join(" · ")));
+      if (info.packages?.length) report.append(text("small","已安装 " + info.packages.join("、")));
+      if (info.missing?.length) report.append(text("small","缺少 " + info.missing.join("、")));
+    }
     $("saveRouting").disabled = disabled || missing || same(next, route);
     $("saveVision").disabled = disabled || same(vision(), image);
     $("saveLab").disabled = disabled || same(lab(), env);
@@ -64,6 +181,10 @@ function taskFlow({read, text, action, locate, showSection, jobFor, formatDate, 
   $("workflowSettings").oninput = preferences;
   $("saveRouting").onclick = () => action("routing",null,JSON.stringify(routing()));
   $("saveVision").onclick = () => action("vision",null,JSON.stringify(vision()));
+  $("labLocal").onclick = () => action("lab_prepare",null,JSON.stringify({...lab(),image:"local-python"}));
+  $("labBuild").onclick = () => action("lab_prepare",null,JSON.stringify({...lab(),image:""}));
+  $("labInspect").onclick = () => action("lab_check",null,JSON.stringify(lab()));
+  $("labStop").onclick = () => action("cancel");
   $("saveLab").onclick = () => action("lab_config",null,JSON.stringify(lab()));
 
   function describe(job) {
@@ -139,6 +260,7 @@ function taskFlow({read, text, action, locate, showSection, jobFor, formatDate, 
     preferences();
     renderQueue();
     const {board,selected:t, disabled, locked} = read();
+    taskUsage(board,t);
     const job = t && jobFor(t), banner = $("jobStatus");
     banner.hidden = !job || job.status === "done" && !job.can_reuse ||
       job.status === "stale" && t.status === "generated" || t?.can_generate === false;
@@ -162,6 +284,9 @@ function taskFlow({read, text, action, locate, showSection, jobFor, formatDate, 
     queue.close();
     lastQueue = lastJob = "";
     settings = {};
+    pricing = {};
+    engineField.value = "codex";
+    $("taskRuns").querySelector(".task-usage")?.remove();
     for (const id of ["jobStatus","queueRows","queueStats","queueHint"]) $(id).replaceChildren();
     for (const panel of $("workflowSettings").querySelectorAll("details")) panel.open = false;
     preferences();

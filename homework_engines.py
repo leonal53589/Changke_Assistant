@@ -14,7 +14,7 @@ import homework_codex
 import homework_deepseek
 import homework_models
 
-NAMES = {"deepseek": "DeepSeek API", "gemini": "Gemini CLI"}
+NAMES = {"deepseek": "DeepSeek API", "gemini": "Gemini CLI", "antigravity": "Antigravity CLI"}
 ENGINES = ("api", "codex", *NAMES)
 PROBE = dict(title="测量数据分析", course="连接测试", materials=[], context="",
              description="合成练习，仅生成一份名为 统计.docx 的简短中文报告，不要打包。"
@@ -28,6 +28,9 @@ def catalog(engine):
     if engine == "gemini":
         import homework_gemini
         return homework_gemini.catalog()
+    if engine == "antigravity":
+        import homework_antigravity
+        return homework_antigravity.catalog()
     raise ValueError("请选择受支持的引擎。")
 
 
@@ -73,6 +76,11 @@ def generate(*, engine, model, effort, api_key=None, cancel=None, progress=None,
     if engine == "deepseek":
         ask = partial(homework_deepseek.ask, model=model, effort=effort, api_key=api_key,
                       limit=2048 if probe else 16384)
+    elif engine == "antigravity":
+        import homework_antigravity
+        if images:
+            raise ValueError("Antigravity CLI 仅支持文本，请先使用本地 OCR 或转录。")
+        ask = partial(homework_antigravity.ask, model=model, effort=effort, cancel=cancel)
     else:
         import homework_gemini
         ask = partial(homework_gemini.ask, model=model, effort=effort, cancel=cancel, api_key=api_key)

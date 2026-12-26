@@ -4,7 +4,7 @@
 
 ## 登录和测试
 
-本版工作台调用 `gemini`。[Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) 的命令为 `agy`，参数和登录方式不同。登录 Antigravity 桌面端后，仍需单独确认 Gemini CLI 的账号权限。请勿将 `CHANGKE_GEMINI_BIN` 指向 `agy` 或复制登录凭据。
+在工作台选择「Gemini CLI」时调用 `gemini`。若要复用 Antigravity 桌面登录，请选择[Antigravity CLI](antigravity.md)，命令为 `agy`，参数和登录方式不同。请勿将 `CHANGKE_GEMINI_BIN` 指向 `agy` 或复制登录凭据。
 
 Google 于 2026 年 6 月 18 日[停止向个人账号、Google AI Pro 和 Ultra 提供原有的 CLI 登录服务](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals?hl=en)。个人账号可在工作台填写本次使用的 Gemini API Key，或在启动前配置环境变量 `GEMINI_API_KEY`。密钥仅传入执行推理的子进程环境，工作台不会写入任务记录或配置文件。使用有权限的组织账号时，CLI 可读取已有的 OAuth 登录缓存，工作台本身只检查缓存文件是否存在。
 

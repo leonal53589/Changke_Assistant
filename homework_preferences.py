@@ -132,7 +132,7 @@ def choice(value, catalog=None):
     model, effort = value.get("model", ""), value.get("effort", "")
     if engine == "codex":
         model, effort = homework_models.validate(model, effort, catalog)
-    elif engine in ("deepseek", "gemini"):
+    elif engine in homework_engines.NAMES:
         model, effort = homework_engines.validate(engine, model, effort)
     elif engine == "api":
         model, effort = api_choice(model, effort)

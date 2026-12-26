@@ -29,6 +29,11 @@ jobs:
       CHANGKE_DOWNLOAD_DIR: ${{ github.workspace }}/build/test-files
       CHANGKE_CODEX_BIN: ${{ github.workspace }}/build/no-external-cli
       CHANGKE_GEMINI_BIN: ${{ github.workspace }}/build/no-external-cli
+      CHANGKE_ANTIGRAVITY_BIN: ${{ github.workspace }}/build/no-external-cli
+      CHANGKE_TEST_AGY_CLI: "0"
+      CHANGKE_TEST_GEMINI_CLI: "0"
+      CHANGKE_TEST_LOCAL_PYTHON: "0"
+      CHANGKE_LAB_IMAGE: ""
       CHANGKE_BUILD_DIR: ${{ github.workspace }}/build/助手 CI
       CHANGKE_TEST_UI: ${{ ((github.event_name == 'workflow_dispatch' && inputs.run_ui) || startsWith(github.ref, 'refs/tags/v')) && '1' || '0' }}
     steps:
@@ -49,6 +54,13 @@ jobs:
         if: runner.os == 'Windows'
         with:
           python-version: '3.12'
+      - name: Isolate Windows build dependencies from runner tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          (Resolve-Path .venv/Scripts).Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Reject mismatched version tags
         if: startsWith(github.ref, 'refs/tags/v')
         run: python scripts/release.py check-tag

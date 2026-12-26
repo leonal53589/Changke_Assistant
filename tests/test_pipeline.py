@@ -275,18 +275,19 @@ class Pipeline(unittest.TestCase):
         self.run_lab.assert_called_once()
 
     def test_unavailable_runtime_resume_does_not_replan(self):
-        self.api.side_effect = [json.dumps({"python": "print(5)"}), report(), report()]
+        self.api.side_effect = [json.dumps({"python": "print(5)"}), report()]
         self.run_lab.side_effect = [dict(execution(False), attempted=False, exit_code=None), execution()]
         self.act("generate")
         self.assertFalse(self.job()["can_reuse"])
+        self.api.assert_called_once()  # No paid report request before the runtime starts.
         self.act("resume")
         self.assertEqual(self.job()["status"], "done")
         self.assertEqual(self.run_lab.call_count, 2)
-        self.assertEqual(self.api.call_count, 3)
+        self.assertEqual(self.api.call_count, 2)
 
     def test_only_one_provider_required_for_the_entire_project(self):
         self.flow.run("lab_config", feedback='{"image":"student:1","repairs":1}')
-        for engine, key in (("deepseek", "2-1"), ("gemini", "2-2")):
+        for engine, key in (("deepseek", "2-1"), ("gemini", "2-2"), ("antigravity", "2-3")):
             with self.subTest(engine=engine):
                 model = homework_engines.catalog(engine)[0][0]["id"]
                 self.flow.run(engine + "_settings", model, "low")

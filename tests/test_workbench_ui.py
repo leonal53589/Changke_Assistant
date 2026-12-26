@@ -3,9 +3,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+from tempfile import TemporaryDirectory
 import unittest
 
 import homework_engines
+import homework_usage
 from dashboard import enrich, parse_due
 
 
@@ -27,7 +29,7 @@ class WorkbenchUI(unittest.TestCase):
             fixture["tasks"].append(dict(fixture["tasks"][0], id=f"1-{i+3}", title=f"作业{i+1}", status="ready",
                                          files=[], preview="", has_images=bool(i), version=str(i)))
         enrich(fixture["tasks"], parse_due("2027-01-01 09:00"))
-        for name in ("deepseek", "gemini"):
+        for name in ("deepseek", "gemini", "antigravity"):
             catalog, note = homework_engines.catalog(name)
             for key, value in dict(ready=True, model=catalog[0]["id"], effort="", models=catalog,
                                    models_note=note).items():
@@ -109,6 +111,16 @@ class WorkbenchUI(unittest.TestCase):
             page.click("#codexSave")
             page.click("#engineTest")
             self.assertIn("无 Gemini CLI 使用权限", page.inner_text("#engineError"))
+            page.click("input[name=engine][value=antigravity]")
+            self.assertTrue(page.is_hidden("#providerKeyPanel"))
+            self.assertTrue(page.is_visible("#engineDetect"))
+            self.assertIn("agy", page.inner_text("#engineGuide"))
+            page.select_option("#codexModel", "gemini-helium")
+            page.select_option("#codexEffort", "high")
+            self.assertTrue(page.is_disabled("#engineTest"))
+            page.click("#codexSave")
+            self.assertTrue(page.is_enabled("#engineTest"))
+            self.assertIn("gemini-helium", page.inner_text("#codexCurrent"))
             page.click("input[value=deepseek]")
             page.fill("#providerKey", "fixture-not-a-key")
             page.click("#keyApply")
@@ -119,6 +131,7 @@ class WorkbenchUI(unittest.TestCase):
             page.click("#engineClose")
             self.assertEqual(page.evaluate("calls"), [
                 ["gemini_settings", fixture["gemini_model"], "medium"], ["test_engine", "", ""],
+                ["engine_antigravity", "", ""], ["antigravity_settings", "gemini-helium", "high"],
                 ["engine_deepseek", "", ""], ["deepseek_settings", fixture["deepseek_model"], "max"]])
             page.click("#historyOpen")
             self.assertTrue(page.is_disabled("#manageApply"))
@@ -188,7 +201,13 @@ class WorkbenchUI(unittest.TestCase):
                                   artifacts=["结果.png"]),
                     runs=[dict(source="codex", kind="command", command="python -V", exit_code=0),
                           dict(source="python", kind="experiment", command="python run.py", exit_code=0,
-                               verified=True, output="mean=2.5\n<b>output</b>", at="2027-01-01 12:00")])
+                               verified=False, output="mean=2.5", trials=[
+                                   dict(label="原始样本", passed=True),
+                                   dict(label="替换数据", passed=False, detail="期望 7，得到 2.5 <b>固定输出</b>",
+                                        sha256="a"*64)]),
+                          dict(source="python", kind="experiment", command="python run.py", exit_code=0,
+                               verified=True, output="mean=2.5\n<b>output</b>", at="2027-01-01 12:00",
+                               trials=[dict(label="原始样本", passed=True), dict(label="替换数据", passed=True)])])
         tasks = [task, dict(task, id="1-2", title="统计结果", status="ready", runs=[], files=[], preview="")]
         enrich(tasks, parse_due("2027-01-01 09:00"))
         fixture = dict(tasks=tasks, today="2027-01-01", engine="gemini", ai_ready=True, live=False, busy=False,
@@ -271,6 +290,16 @@ class WorkbenchUI(unittest.TestCase):
             page.click("[data-section=runs]")
             self.assertIn("mean=2.5", page.inner_text(".run-entry[open]"))
             self.assertFalse(page.locator(".run-entry pre b").count())
+            self.assertIn("独立验证 · 2 / 2 通过", page.inner_text(".run-entry[open] .lab-trials"))
+            failed = page.locator(".run-entry").filter(has=page.locator(".trial-fail"))
+            failed.locator("summary").click()
+            self.assertIn("退出码 0", failed.inner_text())
+            self.assertIn("独立验证 · 1 / 2 通过", failed.inner_text())
+            self.assertIn("通过 · 原始样本", failed.locator(".trial-ok").inner_text())
+            self.assertIn("未通过 · 替换数据", failed.locator(".trial-fail").inner_text())
+            self.assertIn("期望 7，得到 2.5 <b>固定输出</b>", failed.locator(".trial-fail").inner_text())
+            self.assertFalse(failed.locator(".trial-fail b").count())
+            self.assertIn("a"*64, failed.locator(".trial-fail").get_attribute("title"))
             page.click(".result-links button")
             self.assertTrue(page.get_attribute(".file-page img", "src").startswith("data:image/png;"))
             page.click("#workDismiss")
@@ -342,6 +371,140 @@ class WorkbenchUI(unittest.TestCase):
             page.click("#addFinal")
             page.click("#workApply")
             self.assertEqual(page.evaluate("calls.at(-1)"), ["import", "1-1", "v3", "final"])
+            self.assertFalse(page.evaluate('calls.some(c => c[0] === "submit")'))
+            self.assertFalse(errors)
+            browser.close()
+
+    def test_lab_diagnostics_usage_and_task_model(self):
+        from playwright.sync_api import sync_playwright
+
+        task = dict(id="1-1", course="数据分析", title="实验一", due_at="2027-01-02 20:00",
+                    version="v1", kind="homework", description="计算样本均值", status="ready",
+                    message="", folder="work", preview="", checks=[], materials=[], files=[])
+        tasks = [task, dict(task, id="1-2", title="实验二")]
+        enrich(tasks, parse_due("2027-01-01 09:00"))
+        fixture = dict(tasks=tasks, today="2027-01-01", engine="gemini", ai_ready=True, live=False, busy=False,
+                       gemini_ready=True, gemini_model="model-a", gemini_models=[dict(id="model-a")],
+                       antigravity_ready=True, antigravity_model="gemini-helium",
+                       antigravity_models=homework_engines.catalog("antigravity")[0],
+                       lab=dict(linux=True, image="", repairs=0))
+        mock = """
+        window.calls = [];
+        window.pywebview = {api:{
+          get_initial_state: async () => ({is_logged_in:true, user_name:"示例",
+            courses:[{course_id:1, name:"数据分析", semester:"第一学期"}]}),
+          homework_state: async () => JSON.parse(JSON.stringify(data)),
+          homework_action: async (action,id,version,feedback) => {
+            calls.push([action,id,version,feedback]);
+            const opts = feedback && JSON.parse(feedback);
+            if (action === "usage_price") data.usage = await window.priceFixture(feedback);
+            if (action === "lab_check") {
+              data.lab.diagnostics = {image:opts.image,ready:false,missing:["numpy"],
+                message:"未通过 <i>导入检测</i>",versions:{python:"3.12.7"}};
+            }
+            if (action === "lab_prepare") {
+              const image = opts.image || "changke-student-lab:1.7";
+              data.lab = {...data.lab,...opts,image,enabled:true,ready:true,
+                diagnostics:{image,ready:true,message:"已通过检查",packages:["numpy","pandas"]}};
+            }
+            if (action === "task_ai") {
+              data.tasks[0].ai_override = opts;
+              data.tasks[0].effective_ai = {...opts,ready:true,label:opts.model + " · " + opts.effort};
+            }
+            return {success:true};
+          }
+        }};
+        """
+        with TemporaryDirectory() as tmp, sync_playwright() as pw:
+            # Use the real ledger on isolated synthetic counters, never invoke a provider.
+            root = Path(tmp).resolve()
+            with homework_usage.track(root, "1-1"), homework_usage.request("gemini", "model-a") as meter:
+                meter.report(100_000, 20_000)
+            with homework_usage.track(root, "probe"), homework_usage.request("antigravity", "gemini-helium"):
+                pass
+            fixture["usage"] = homework_usage.summary(root)
+            chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("msedge")
+            browser = pw.chromium.launch(executable_path=chrome, headless=True)
+            page = browser.new_page(offline=True, viewport=dict(width=960, height=620))
+            page.set_default_timeout(4000)
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.expose_function("priceFixture", lambda raw: homework_usage.set_price(root, **json.loads(raw)))
+            page.add_init_script("window.data=" + json.dumps(fixture) + ";" + mock)
+            page.goto((Path(__file__).resolve().parents[1] / "gui/index.html").as_uri())
+            page.locator("#agendaRows .agenda-item").first.click()
+            page.click("[data-section=runs]")
+            self.assertIn("1 次 · 暂无单价", page.inner_text(".task-usage"))
+            page.click("#engineOpen")
+            page.click("#usageSettings summary")
+            self.assertIn("输入 100,000 / 输出 20,000 Token", page.inner_text("#usageSummary"))
+            self.assertIn("1 次用量未知", page.inner_text("#usageSummary"))
+            self.assertIn("1 次连接测试", page.inner_text("#usageSummary"))
+            agy = page.locator("#usageRows .usage-entry").filter(has_text="Antigravity CLI")
+            self.assertIn("用量未知", agy.inner_text())
+            self.assertNotIn("¥", agy.inner_text())
+            page.select_option("#usageEngine", "antigravity")
+            self.assertEqual(page.input_value("#usageModel"), "gemini-helium")
+            page.select_option("#usageEngine", "gemini")
+            page.fill("#usageInputPrice", "-1")
+            page.fill("#usageOutputPrice", "4")
+            self.assertTrue(page.is_disabled("#usageSave"))
+            page.fill("#usageInputPrice", "2")
+            page.click("#usageSave")
+            page.wait_for_selector('#usageStatus:has-text("部分估算 ¥0.28")')
+            self.assertEqual(page.evaluate("calls.at(-1).slice(0,3)"), ["usage_price", "", ""])
+            self.assertEqual(page.evaluate("JSON.parse(calls.at(-1)[3])"),
+                             dict(engine="gemini", model="model-a", input_price="2", output_price="4"))
+            self.assertTrue(page.is_disabled("#usageSave"))
+            self.assertIn("估算 ¥0.28", page.inner_text(".task-usage"))
+            self.assertNotIn("未知", page.inner_text(".task-usage"))
+            self.assertIn("用量未知", agy.inner_text())
+            page.fill("#usageInputPrice", "3.5")
+            page.click("#labPanel summary")
+            page.fill("#labImage", "python:3.12-slim")
+            page.select_option("#labRepairs", "2")
+            page.click("#labInspect")
+            self.assertEqual(page.evaluate("calls.at(-1)[0]"), "lab_check")
+            self.assertEqual(page.evaluate("JSON.parse(calls.at(-1)[3])"), dict(image="python:3.12-slim", repairs=2))
+            self.assertIn("缺少 numpy", page.inner_text("#labReport.lab-warning"))
+            self.assertIn("python 3.12.7", page.inner_text("#labReport"))
+            self.assertFalse(page.locator("#labReport i").count())
+            self.assertEqual(page.evaluate("data.lab.image"), "")
+            self.assertEqual(page.input_value("#usageInputPrice"), "3.5")  # unrelated refresh preserves drafts
+            page.click("#labLocal")
+            self.assertEqual(page.evaluate("calls.at(-1)[0]"), "lab_prepare")
+            self.assertEqual(page.evaluate("JSON.parse(calls.at(-1)[3])"), dict(image="local-python", repairs=2))
+            self.assertEqual(page.input_value("#labImage"), "local-python")
+            page.click("#labBuild")
+            self.assertEqual(page.evaluate("calls.at(-1)[0]"), "lab_prepare")
+            self.assertEqual(page.evaluate("JSON.parse(calls.at(-1)[3])"), dict(image="", repairs=2))
+            self.assertIn("环境可用", page.inner_text("#labReport"))
+            self.assertIn("已安装 numpy、pandas", page.inner_text("#labReport"))
+            self.assertFalse(page.locator("#labReport.lab-warning").count())
+            self.assertIn("最多修复 2 次", page.inner_text("#labStatus"))
+            self.assertTrue(page.is_disabled("#saveLab"))
+            self.assertTrue(page.evaluate("""['#usageSettings','#labPanel'].every(
+                selector=>{const el=document.querySelector(selector);return el.scrollWidth<=el.clientWidth})"""))
+            page.click("#usageClear")
+            page.wait_for_selector('#usageStatus:has-text("暂无单价")')
+            self.assertEqual(page.evaluate("JSON.parse(calls.at(-1)[3])"),
+                             dict(engine="gemini", model="model-a", input_price="", output_price=""))
+            self.assertTrue(page.is_disabled("#usageClear"))
+            self.assertEqual(page.input_value("#usageInputPrice"), "")
+            self.assertEqual(homework_usage.summary(root)["input_tokens"], 100_000)
+            page.click("#engineClose")
+            page.click("#taskAI")
+            page.select_option("#overrideEngine", "antigravity")
+            page.select_option("#overrideModel", "gemini-4-hydrogen")
+            page.select_option("#overrideEffort", "xhigh")
+            page.click("#workApply")
+            self.assertEqual(page.evaluate("calls.at(-1).slice(0,3)"), ["task_ai", "1-1", "v1"])
+            self.assertEqual(page.evaluate("JSON.parse(calls.at(-1)[3])"),
+                             dict(engine="antigravity", model="gemini-4-hydrogen", effort="xhigh"))
+            self.assertEqual(page.evaluate("data.engine"), "gemini")
+            page.locator(".task-row").last.click()
+            page.click("[data-section=runs]")
+            self.assertFalse(page.locator(".task-usage").count())
             self.assertFalse(page.evaluate('calls.some(c => c[0] === "submit")'))
             self.assertFalse(errors)
             browser.close()

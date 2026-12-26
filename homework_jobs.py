@@ -208,7 +208,7 @@ class Job:
     def start(self, *, reuse=False, options=None):
         changes = dict(status="running", attempt=self.row["attempt"] + 1, stage="核对资料", message="")
         if reuse:
-            changes.update(draft="", reuse=True, options=self.write(options))
+            changes.update(draft="", reuse=True, options=self.write(options), report_repairs=0, repair_attempts=0)
         self.update(**changes)
 
     def stage(self, stage, **changes):

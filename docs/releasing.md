@@ -4,7 +4,7 @@
 
 ## 发布前检查
 
-1. 在 `scripts/release.py` 更新 `VERSION`，同步诊断版本、更新记录和安装示例。标签名为小写 v 加三段版本号，例如 `v1.6.0`。
+1. 在 `scripts/release.py` 更新 `VERSION`，同步诊断版本、更新记录和安装示例。标签名为小写 v 加三段版本号，例如 `v1.7.0`。
 2. 查看 Git 将公开的提交历史、提交人邮箱和文件清单。确认无旧账号、密钥、教学资料、学生作品、日历、历史打包物及个人路径。仅修改忽略规则不能清除既有历史。
 3. 检查根目录许可证、第三方报告自检清单与提示词的固定版本及独立许可，复核分发的依赖、图标和截图。建议先启用仓库私密安全报告，再接受反馈。
 4. 用脱敏的虚构场景生成界面截图。逐张审核后更新 `scripts/build_source.py` 的 `SCREENSHOTS` 摘要。请勿直接使用实际账号截图。
@@ -27,6 +27,8 @@ python scripts/build_source.py
 ## 持续集成与校验
 
 [桌面工作流](../.github/workflows/desktop.yml) 使用只读仓库权限。普通推送、拉取请求和手动运行会构建并验证候选文件。手动运行可选择无头 Chromium 测试。仅推送与版本一致的 v 标签时，将候选文件附到相应的 Actions 运行记录，保留 14 天。标签构建启用界面测试。不会创建 GitHub Release，也不会使用校园账号和模型密钥。
+
+两端分别在独立虚拟环境中安装构建依赖。CI 把 Codex、Gemini 和 Antigravity 可执行文件位置指向不存在的文件，关闭本机 CLI 协议实测与 Linux 本机隔离 Python 实测。测试使用合成数据和本地替身。需要真实运行时的检查请在受控设备另行执行，参见 [Antigravity](antigravity.md#开发者离线验证)、[Gemini](gemini.md#离线验证)、[本机隔离 Python](local-python.md#离线实测) 和[实验环境](lab.md)。请在版本说明中区分自动检查、实机结果和未验证的范围。
 
 - Linux 作业生成 amd64 deb、源码 ZIP 与 `SHA256SUMS`。
 - Windows 作业生成 x64 NSIS 安装程序与 `SHA256SUMS`。

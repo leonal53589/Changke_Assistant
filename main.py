@@ -2,7 +2,7 @@
 Main CLI Entry for Shenzhen University Changke Fetcher (深圳大学荔园畅课资料拉取软件)
 """
 import argparse
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import json
 import os
 import re
@@ -16,7 +16,7 @@ _TASK = re.compile(f"{_ACCOUNT}-{_ACCOUNT}")
 _TASK_STATUSES = {"pending", "ready", "error", "blocked", "generated", "inactive", "uncertain",
                   "submitting", "submitted"}
 _JOB_STATUSES = {"queued", "running", "paused", "failed", "done", "stale"}
-_STAGES = {"等待开始", "核对资料", "准备输入", "生成方案", "执行实验", "修复实验", "生成交付", "排版检查", "已完成"}
+_STAGES = {"等待开始", "核对资料", "准备输入", "生成方案", "执行实验", "修复实验", "生成交付", "独立验证", "核对报告", "修正报告", "排版检查", "已完成"}
 
 
 class _StatusError(ValueError):
@@ -62,7 +62,7 @@ def _summary(key, task, job):
     if status in ("review", "simulated"):
         status = "generated"
     attempt = job.get("attempt", 0)
-    return {
+    summary = {
         "id": key,
         "type": kind if kind in ("homework", "exam", "quiz", "test", "discussion", "survey") else "other",
         "status": status if status in _TASK_STATUSES else "unknown",
@@ -72,6 +72,17 @@ def _summary(key, task, job):
         "resumable": job.get("resumable") is True,
         "can_reuse": job.get("can_reuse") is True,
     }
+    runs = job.get("runs", task.get("runs"))
+    if isinstance(runs, list):
+        last = next((r for r in reversed(runs) if isinstance(r, dict)
+                     and r.get("kind") in ("check", "experiment", "unavailable")), {})
+        trials, report = last.get("trials"), last.get("report_check")
+        if (isinstance(trials, list) and trials) or report in ("passed", "failed", "unmatched"):
+            trials = trials if isinstance(trials, list) else []
+            summary["verification"] = dict(
+                passed=sum(isinstance(t, dict) and t.get("passed") is True for t in trials),
+                total=len(trials), report=report if report in ("passed", "failed", "unmatched") else None)
+    return summary
 
 
 def _summaries(root, tasks, selected):
@@ -85,21 +96,22 @@ def _summaries(root, tasks, selected):
             if not selected or key == selected]
 
 
-def _offline_status(directory, account, selected):
+def _check_path(path, *, file=False):
+    info = path.lstat()
+    valid = (stat.S_ISREG(info.st_mode) and info.st_nlink == 1) if file else stat.S_ISDIR(info.st_mode)
+    if not valid or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError("本地待办目录或索引无效，请检查是否含有链接。")
+
+
+def _offline_root(directory, account):
     # Do not construct HomeworkWorkflow: its constructor creates directories
     # and may recover interrupted jobs. Check for junctions as well as symlinks.
     base = directory.absolute() / "待办作业"
     if ".." in base.parts:
         raise ValueError("资料目录不允许包含上级路径。")
 
-    def check(path, *, file=False):
-        info = path.lstat()
-        valid = (stat.S_ISREG(info.st_mode) and info.st_nlink == 1) if file else stat.S_ISDIR(info.st_mode)
-        if not valid or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise ValueError("本地待办目录或索引无效，请检查是否含有链接。")
-
     for part in (*reversed(base.parents), base):
-        check(part)
+        _check_path(part)
     if account is None:
         accounts = [p.name for p in base.iterdir() if re.fullmatch(_ACCOUNT, p.name)]
         if not accounts:
@@ -108,17 +120,88 @@ def _offline_status(directory, account, selected):
             raise _StatusError("account_required", "检测到多个账号，请通过 --account 指定账号编号。")
         account = accounts[0]
     root = base / account
-    check(root)
+    _check_path(root)
+    return root.resolve()
+
+
+def _offline_status(directory, account, selected):
+    root = _offline_root(directory, account)
     index = root / ".tasks.json"
-    check(index, file=True)
+    _check_path(index, file=True)
     try:
-        check(root / ".jobs.json", file=True)
+        _check_path(root / ".jobs.json", file=True)
     except FileNotFoundError:
         pass
     state = json.loads(index.read_text(encoding="utf-8"))
     if not isinstance(state, dict):
         raise ValueError("本地待办记录损坏。")
     return _summaries(root, state.get("tasks"), selected)
+
+
+def _usage_command(args, pricing):
+    import homework_usage
+    root = _offline_root(_directory(args.dir, offline=True), args.account)
+    if pricing:
+        try:
+            totals = homework_usage.set_price(root, args.engine, args.model or "", args.input_price, args.output_price)
+        except ValueError as exc:
+            raise _StatusError("invalid_price", str(exc)) from None
+    else:
+        totals = homework_usage.summary(root, args.usage)
+    if totals["warning"]:
+        raise _StatusError("usage_incomplete", totals["warning"])
+    if args.usage and not totals["tasks"]:
+        raise _StatusError("usage_not_found", "本地没有此任务的用量记录。")
+    if args.json:
+        return dict(ok=True, action="usage", usage=totals)
+
+    def line(name, row):
+        if not row["calls"]:
+            print(name, "· 暂无调用")
+            return
+        known = row["calls"] - row["unknown_calls"]
+        fields = [name, f'{row["calls"]} 次']
+        if known:
+            fields.append(f'输入 {row["input_tokens"]:,} / 输出 {row["output_tokens"]:,} Token')
+        if known > row["unpriced_calls"]:
+            fields.append(f'估算小计 {row["cost"]:.12f}'.rstrip("0").rstrip(".") + " 元")
+        if row["unknown_calls"]:
+            fields.append(f'用量未知 {row["unknown_calls"]} 次')
+        if row["unpriced_calls"]:
+            fields.append(f'无单价 {row["unpriced_calls"]} 次')
+        print(" · ".join(fields))
+
+    if pricing:
+        print("已清除单价。" if args.clear_price else "已保存单价，历史估算已更新。")
+    line(args.usage or "账号累计", totals)
+    for row in totals["models"]:
+        label = row["engine"] + " / " + (row["model"] or "CLI 默认模型")
+        if row["input_price"] is not None:
+            label += f'（每百万 Token 输入 {row["input_price"]} 元，输出 {row["output_price"]} 元）'
+        line(label, row)
+    if not args.usage:
+        for row in totals["tasks"]:
+            line("连接测试" if row["task_id"] == "probe" else row["task_id"], row)
+
+
+def _lab_command(args):
+    import homework_environment
+    action = "prepare-lab" if args.prepare_lab else "check-lab"
+    inspect = homework_environment.prepare if args.prepare_lab else homework_environment.diagnose
+    info = inspect(image=args.lab_image)
+    if args.json:
+        return dict(ok=info["ready"], action=action, lab=info,
+                    **({} if info["ready"] else {"error": "lab_unavailable"}))
+    print(info["message"])
+    if info["runtime"]:
+        print("实验环境", info["runtime"], info["image"])
+    if info["commands"]:
+        print("已验证命令", "、".join(f'{cmd} {info["versions"][cmd]}' for cmd in info["commands"]))
+    if info["packages"]:
+        print("可用模块", "、".join(info["packages"]))
+    if not info["ready"]:
+        raise SystemExit(1)
+    print("工作台可在「AI 设置」中启用。命令行仅检查或准备环境，不修改账号配置。")
 
 
 def parse_selection(input_str: str, max_count: int) -> list[int]:
@@ -180,6 +263,9 @@ def _main():
   python3 main.py --course-ids 31761      # 仅下载指定课程 ID
   python3 main.py --relogin               # 强制重新唤起登录
   python3 main.py --status --json         # 只读查询本地任务和队列
+  python3 main.py --usage --json          # 只读查询本地用量与费用估算
+  python3 main.py --check-lab --json      # 离线检查实验环境
+  python3 main.py --prepare-lab           # 准备容器，缺少标准镜像时联网构建
   python3 main.py --resume 123-456        # 使用原模型继续任务
         """,
     )
@@ -194,28 +280,60 @@ def _main():
     todos.add_argument("--prepare", action="store_true", help="同步并生成所有待生成作业，不提交")
     todos.add_argument("--generate", metavar="课程ID-活动ID", help="只生成指定的已同步作业，不提交")
     todos.add_argument("--status", nargs="?", const="", metavar="课程ID-活动ID", help="离线查看本地作业和队列状态")
+    todos.add_argument("--usage", nargs="?", const="", metavar="课程ID-活动ID", help="查看账号或单题用量与估算费用")
+    parser.add_argument("--input-price", help="配合 --usage 设置每百万输入 Token 单价（元）")
+    parser.add_argument("--output-price", help="配合 --usage 设置每百万输出 Token 单价（元）")
+    parser.add_argument("--clear-price", action="store_true", help="配合 --usage 清除该模型的单价")
     todos.add_argument("--resume", metavar="课程ID-活动ID", help="使用原模型从已保存的阶段继续生成")
     todos.add_argument("--reuse", metavar="课程ID-活动ID", help="复用已核对的实验结果重新撰写报告")
     todos.add_argument("--test-engine", action="store_true", help="用合成数据实际生成并核对报告，不连接畅课")
-    parser.add_argument("--account", help="离线查询时的本地账号编号")
+    todos.add_argument("--check-lab", action="store_true", help="离线检测实验环境，不执行用户工程")
+    todos.add_argument("--prepare-lab", action="store_true", help="准备实验环境，缺少标准镜像时联网构建")
+    parser.add_argument("--lab-image", help="检测或准备指定本地镜像，也可选 Linux 的 local-python")
+    parser.add_argument("--account", help="离线查询或记录连接测试用量时的本地账号编号")
     parser.add_argument("--json", action="store_true", help="输出单个 JSON 对象，隐藏进度和私人内容")
-    parser.add_argument("--engine", choices=("codex", "api", "deepseek", "gemini"), help="仅为本次生成指定引擎")
+    parser.add_argument("--engine", choices=("codex", "api", "deepseek", "gemini", "antigravity"),
+                        help="仅为本次生成指定引擎")
     parser.add_argument("--model", help="本次使用的模型名称")
     parser.add_argument("--effort", help="推理强度，如 medium、high，以所选模型支持为准")
     parser.add_argument("--feedback", help="单次 --generate 或 --reuse 的补充要求")
 
     parser.add_argument("--confirm-transcription", action="store_true", help="已核对全部图片或扫描件，并在 --feedback 中补足要求")
     args = parser.parse_args()
-    offline = args.status is not None
-    if args.account is not None and (not offline or not re.fullmatch(_ACCOUNT, args.account)):
-        parser.error("--account 仅可用于 --status，请填写有效账号编号")
+    if args.check_lab or args.prepare_lab:
+        allowed = {"check_lab", "prepare_lab", "lab_image", "json"}
+        if any(key not in allowed and value != parser.get_default(key) for key, value in vars(args).items()):
+            parser.error("实验环境命令只能配合 --lab-image 和 --json 使用")
+        if args.lab_image is not None:
+            from homework_lab import validate_image
+            try:
+                validate_image(args.lab_image)
+            except ValueError as exc:
+                parser.error(str(exc))
+        return _lab_command(args)
+    if args.lab_image is not None:
+        parser.error("--lab-image 仅用于 --check-lab 或 --prepare-lab")
+    offline = args.status is not None or args.usage is not None
+    if args.account is not None and (not (offline or args.test_engine) or not re.fullmatch(_ACCOUNT, args.account)):
+        parser.error("--account 仅用于 --status、--usage 或 --test-engine，请填写有效账号编号")
     if offline and args.relogin:
-        parser.error("--status 离线读取任务，不可与 --relogin 一起使用")
+        parser.error("离线命令不可与 --relogin 一起使用")
+    if args.usage and args.usage != "probe" and not _TASK.fullmatch(args.usage):
+        parser.error("请填写完整的课程ID-活动ID，或用 probe 查询连接测试")
+    prices = args.input_price is not None or args.output_price is not None
+    pricing = prices or args.clear_price
+    if pricing:
+        if (args.usage != "" or not args.engine or (not args.model and args.engine != "codex")
+                or args.effort is not None):
+            parser.error("设置单价请使用 --usage --engine 引擎 --model 型号，不可限定单题或强度")
+        if prices and (args.clear_price or not args.input_price or not args.output_price):
+            parser.error("请同时提供两项单价，或单独使用 --clear-price 清除单价")
     for value in (args.generate, args.resume, args.reuse, args.status or None):
         if value is not None and not _TASK.fullmatch(value):
             parser.error("请填写完整的课程ID-活动ID")
     single = args.generate or args.resume or args.reuse
-    action = ("status" if offline else "generate" if args.generate else "resume" if args.resume else
+    action = ("usage" if args.usage is not None else "status" if offline else
+              "generate" if args.generate else "resume" if args.resume else
               "reuse" if args.reuse else "todos" if args.todos else "prepare" if args.prepare else
               "test-engine" if args.test_engine else "")
     if args.json and not action:
@@ -232,12 +350,14 @@ def _main():
     if (args.all or args.course_ids or args.no_courseware or args.no_homework) and action:
         parser.error("资料下载参数无法限定作业生成范围，请分开执行")
     options = args.model is not None or args.effort is not None
-    if (args.engine or options) and not (args.prepare or args.generate or args.test_engine):
+    if (args.engine or options) and not (args.prepare or args.generate or args.test_engine or pricing):
         parser.error("--engine、--model、--effort 请配合 --prepare、--generate 或 --test-engine 使用")
     if args.feedback is not None and not (args.generate or args.reuse):
         parser.error("--feedback 仅与 --generate 或 --reuse 一起使用")
     if offline:
         try:
+            if args.usage is not None:
+                return _usage_command(args, pricing)
             rows = _offline_status(_directory(args.dir, offline=True), args.account, args.status)
         except _StatusError as exc:
             if args.json:
@@ -254,8 +374,14 @@ def _main():
         if args.json:
             return dict(ok=True, action=action, tasks=rows)
         for row in rows:
+            summary = row.get("verification")
+            details = ""
+            if summary:
+                report = {"passed":"一致", "failed":"不符", "unmatched":"无可核对指标"}.get(summary["report"], "未核对")
+                count = f'{summary["passed"]}/{summary["total"]}' if summary["total"] else "未匹配"
+                details = f"独立验证 {count} · 报告{report}"
             print(row["id"], row["status"], row["job_status"] or "未入队", row["stage"] or "",
-                  "可继续" if row["resumable"] else "", "可复用" if row["can_reuse"] else "")
+                  "可继续" if row["resumable"] else "", "可复用" if row["can_reuse"] else "", details)
         if not rows:
             print("当前没有本地任务。")
         return
@@ -350,7 +476,11 @@ def _main():
                         if not key:
                             sys.exit("请设置 DEEPSEEK_API_KEY 或使用工作台填写。")
                     else:
-                        ready, status = homework_gemini.detect()
+                        if engine == "antigravity":
+                            import homework_antigravity
+                            ready, status = homework_antigravity.detect()
+                        else:
+                            ready, status = homework_gemini.detect()
                         if not ready:
                             sys.exit(status)
                     if not args.test_engine:
@@ -370,7 +500,12 @@ def _main():
                 else:
                     sys.exit("当前生成引擎未启用或配置不完整，可指定 --engine codex。")
             if args.test_engine:
-                print(homework_engines.test_engine(engine, model, effort, api_key=key, progress=print))
+                import homework_usage
+                scope = nullcontext()
+                if args.account:
+                    scope = homework_usage.track(_offline_root(_directory(args.dir, offline=True), args.account), "probe")
+                with scope:
+                    print(homework_engines.test_engine(engine, model, effort, api_key=key, progress=print))
                 if args.json:
                     return dict(ok=True, action=action, engine=engine)
                 return

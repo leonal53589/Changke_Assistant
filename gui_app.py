@@ -65,6 +65,17 @@ def _check_runtime(base: Path):
         os.environ["CHANGKE_DATA_DIR"] = str(Path(tmp) / "config")
         os.environ["CHANGKE_DOWNLOAD_DIR"] = str(Path(tmp) / "files")
         from gui_bridge import JSApi
+        # Import optional backends without probing accounts, daemons or external CLIs.
+        import homework_antigravity
+        import homework_environment
+        import homework_local_lab
+        import homework_usage
+        import homework_verify
+        rule = homework_verify.infer({"title": "Python 实验计算平均值"}, {"x.csv": b"x\n1\n3\n"})
+        if (not homework_antigravity.catalog()[0] or not rule or
+                homework_verify.compare(rule, b"x\n1\n3\n", {"stdout": 'CHANGKE_METRICS {"mean":2}'})
+                or homework_usage.summary(Path(tmp).resolve())["calls"]):
+            raise RuntimeError("无法加载模型或实验验证模块。")
 
         pdf = Path(tmp) / "学生 测试.pdf"
         canvas = Canvas(str(pdf))

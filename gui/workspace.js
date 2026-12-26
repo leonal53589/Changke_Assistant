@@ -148,7 +148,7 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
     model.parentElement.append(custom);
     const effort = formRow("推理强度", "overrideEffort", fields);
     const note = text("p", "", "work-explain");
-    selectOptions(engine, [["", "跟随全局设置"], ...["codex","deepseek","gemini","api"].map(k =>
+    selectOptions(engine, [["", "跟随全局设置"], ...Object.keys(engines).filter(k => k !== "off").map(k =>
       [k,engines[k] + (b[k+"_ready"] ? "" : k === "api" && b.api_available ? "（待填模型）" : "（未连接）")])], saved?.engine || "");
     function change(resetModel, resetEffort) {
       const key = engine.value, api = key === "api", ready = api ? b.api_available || b.api_ready : b[key+"_ready"];
@@ -466,7 +466,7 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
     if (job?.inputs?.length) {
       const inputs = text("details","","lab-inputs");
       inputs.open = true;
-      const verified = job.runs?.some(run=>["experiment","check"].includes(run.kind) && run.verified);
+      const verified = job.runs?.filter(run=>["experiment","check","unavailable"].includes(run.kind)).slice(-1)[0]?.verified;
       inputs.append(text("summary","实验输入清单 · " + job.inputs.length + " 个文件"),
         text("p",verified ? "已有成功执行的记录。请结合代码核对传入的数据是否实际使用。" :
           "以下是准备传入的数据，尚无成功执行的记录。","work-explain"));
@@ -490,7 +490,7 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
       const checks = runs.filter(run=>["check","experiment","unavailable"].includes(run.kind));
       const latest = checks[checks.length-1];
       const status = !latest ? "仅有普通命令" : latest.kind === "unavailable" ? "未能启动" :
-        latest.kind === "experiment" ? latest.verified ? "实验正常结束" : "实验未正常结束" :
+        latest.kind === "experiment" ? latest.verified ? "实验正常结束" : (latest.exit_code === 0 ? "结果核对未通过" : "实验未正常结束") :
         latest.verified ? "验证命令成功" : "验证命令未通过";
       title.append(text("h3",heading + " · " + runs.length),
         text("span", changed ? "原版记录" : status,
@@ -512,6 +512,23 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
         stream.append(text("span",log.output || (log.kind === "command" ? "普通命令仅保留摘要和退出码。" : "无输出")));
         if (log.truncated) stream.append(text("small","日志较长，已截取部分内容。"));
         item.append(header,stream);
+        if (log.trials?.length) {
+          const trials = text("div","","lab-trials");
+          trials.append(text("b","独立验证 · " + log.trials.filter(t=>t.passed).length + " / " + log.trials.length + " 通过"));
+          for (const t of log.trials) {
+            const line = text("div",(t.passed ? "通过" : "未通过") + " · " + t.label + (t.detail ? " · " + t.detail : ""));
+            line.className = t.passed ? "trial-ok" : "trial-fail";
+            if (t.sha256) line.title = "输入 SHA-256 " + t.sha256;
+            trials.append(line);
+          }
+          item.append(trials);
+        }
+        if (log.report_check) {
+          const labels = {passed:"报告中的已识别指标与实测值一致", failed:"报告或交付文件与实验记录不符",
+            unmatched:"没有识别到可核对的报告指标"};
+          item.append(text("p", labels[log.report_check] || "报告未核对",
+            log.report_check === "failed" ? "trial-fail" : log.report_check === "passed" ? "trial-ok" : ""));
+        }
         root.append(item);
       });
     }

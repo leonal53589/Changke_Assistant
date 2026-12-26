@@ -24,7 +24,7 @@ const homework = (() => {
   let filter = "active", selected = null, section = "", editing = false;
   let refreshTimer, generation = 0, sending = false, loaded = false;
   const drafts = new Map(), pending = new Map();
-  const canTranscribe = (task, indices = []) => ["gemini","deepseek","api"].includes(taskAI(task).engine) &&
+  const canTranscribe = (task, indices = []) => ["gemini","antigravity","deepseek","api"].includes(taskAI(task).engine) &&
     (task.has_images || indices.some(i => task.scanned_files?.includes(task.files[i]) ||
       /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i.test(task.files[i])));
   const needsText = (task, indices) => canTranscribe(task,indices) &&
@@ -32,14 +32,15 @@ const homework = (() => {
   const jobFor = task => board.jobs?.find(job=>job.id === task.id);
   const jobLabel = job => job.engine === "api" ? "兼容 API · " + job.label : job.label;
   const engineSummary = () => [engines[currentEngine()], board[currentEngine()+"_model"]].filter(Boolean).join(" · ");
-  const engines = { codex: "Codex CLI", deepseek: "DeepSeek API", gemini: "Gemini CLI", api: "兼容 API", off: "仅同步" };
+  const engines = { codex: "Codex CLI", antigravity: "Antigravity CLI", gemini: "Gemini CLI",
+    deepseek: "DeepSeek API", api: "兼容 API", off: "仅同步" };
   const running = task => board.busy && board.running_id === task.id;
   const effortNames = new Map(Object.entries({
     off: "关闭", none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高",
     xhigh: "超高", max: "最高", ultra: "极高", persistent: "持续"
   }));
   const modelDrafts = new Map();
-  const modelEngines = ["codex", "deepseek", "gemini", "api"];
+  const modelEngines = Object.keys(engines).filter(key => key !== "off");
   const apiEfforts = ["minimal","low","medium","high","xhigh"];
   const keyEngines = ["deepseek", "gemini"];
   const currentEngine = () => board.engine || (board.ai_ready ? "api" : "off");
@@ -397,15 +398,21 @@ const homework = (() => {
       byId("keyApply").disabled = disabled || !input.value.trim();
       byId("keyClear").disabled = disabled;
     }
-    byId("engineDetect").hidden = !["codex", "gemini"].includes(active);
+    byId("engineDetect").hidden = !["codex", "gemini", "antigravity"].includes(active);
     byId("engineDetect").disabled = disabled;
-    byId("engineTest").hidden = active === "off";
+    const cancelTest = !!(board.testing && board.can_cancel);
+    byId("cancelTest").hidden = !cancelTest;
+    byId("cancelTest").disabled = !loaded || sending;
+    byId("engineTest").hidden = active === "off" || cancelTest;
     byId("engineTest").disabled = disabled || hasDraft() || !board.ai_ready || !!byId("providerKey").value;
     const result = byId("testResult");
     const working = board.busy && !board.running_id && !board.queue_total;
     result.textContent = working ? board.progress || "正在处理…" : board.test_result || "";
     result.hidden = !result.textContent || active === "off";
     byId("engineGuide").textContent = active === "codex" && !ready ? "安装 Codex CLI 后，在终端运行 codex login 登录，再点「重新检测」。" :
+      active === "antigravity" ? (ready ?
+        "通过 agy 使用 Google 登录。仅发送文本，含图片的题目请开启本地 OCR 或补充转录。测试连接会消耗模型额度。" :
+        "安装 Antigravity CLI 后，在终端执行 agy login，再点「重新检测」。可用 agy login --status 查看登录状态。") :
       active === "gemini" && !ready ? "在终端运行 gemini 完成登录，再点「重新检测」。" :
       active === "api" ? "通过环境变量 CHANGKE_AI_BASE_URL 和 CHANGKE_AI_KEY 配置地址与密钥，重启后生效。模型名留空时使用 CHANGKE_AI_MODEL。" : "";
     byId("autoGenerate").disabled = disabled || ((!canAutomate() || hasDraft() || !!byId("providerKey").value) && !board.auto_generate);
@@ -706,7 +713,7 @@ const homework = (() => {
     const task = selected;
     overview.history(task,version=>action("restore",task,version));
   };
-  byId("cancelRun").onclick = () => action("cancel");
+  byId("cancelTest").onclick = byId("cancelRun").onclick = () => action("cancel");
   byId("locateRun").onclick = () => {
     const task = board.tasks.find(t => t.id === board.running_id);
     if (!task) return;

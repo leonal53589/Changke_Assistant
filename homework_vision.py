@@ -42,7 +42,7 @@ def mode(engine, *, native=None, ocr=None):
         return "native"
     if engine in _NATIVE and (native is True or native is None and os.getenv(_NATIVE[engine]) == "1"):
         return "native"
-    if engine in ("api", "gemini", "deepseek") and (
+    if engine in ("api", "gemini", "deepseek", "antigravity") and (
             ocr is True or ocr is None and os.getenv("CHANGKE_OCR") == "1") and _tesseract():
         return "ocr"
     return "text"

@@ -203,3 +203,33 @@
   #revisionOptions,#transcriptRow,#generationNotice { margin-bottom:5px; }
   #taskTitle { max-height:1.55em; }
 }
+
+/* Cumulative usage across revisions, including failed requests with provider counts. */
+#usageSummary,.task-usage {
+  padding:10px 12px; border-radius:9px; background:var(--tint); color:var(--primary);
+  font-size:12px; font-weight:500; line-height:1.7; font-variant-numeric:tabular-nums;
+}
+.task-usage { margin-bottom:12px; }
+#usageRows { max-height:180px; margin:3px 0 10px; }
+.usage-entry {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px 10px;
+  font-size:12px; padding:8px 1px; font-variant-numeric:tabular-nums;
+}
+.usage-entry+.usage-entry { border-top:1px solid var(--rule); }
+.usage-entry small { font-size:12px; color:var(--muted); grid-column:1/-1; }
+.usage-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
+#usageSettings select,#usageSettings input { width:100%; min-width:0; }
+#usageSettings .row { flex-wrap:wrap; gap:7px; }
+#usageHint { flex:1; min-width:160px; }
+#usageSettings button { flex:none; margin-left:0; }
+
+.lab-preset,.lab-report,.lab-trials {margin:10px 0;padding:12px;border:1px solid #dce2f4;border-radius:12px;background:#f7f9ff;line-height:1.6;overflow-wrap:anywhere}
+.lab-preset {display:flex;align-items:center;gap:12px;justify-content:space-between}
+.lab-preset button {flex-shrink:0}
+.lab-preset small,.lab-report small {display:block;font-size:12px;color:#535f80}
+.lab-report,.lab-trials {font-size:13px}
+.lab-report:not(.lab-warning),.trial-ok {color:#14715c}
+.lab-report.lab-warning,.trial-fail {color:#9c441a}
+.lab-trials {margin:0 12px 12px}
+.lab-actions {justify-content:flex-end;flex-wrap:wrap;gap:8px}
+.lab-preset[hidden],.lab-report[hidden] {display:none}
