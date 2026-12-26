@@ -27,6 +27,7 @@ SCREENSHOTS = {
 FILES = (
     *DESKTOP, *SCREENSHOTS,
     "README.md", "CONTRIBUTING.md", "CHANGELOG.md", ".gitignore",
+    "docs/cli.md", "docs/lab.md", "docs/vision.md",
     "docs/platforms.md", "docs/gemini.md", "docs/manual-checklist.md", "docs/releasing.md",
     ".github/ISSUE_TEMPLATE/bug.yml", ".github/ISSUE_TEMPLATE/feature.yml",
     ".github/ISSUE_TEMPLATE/config.yml", ".github/pull_request_template.md",
@@ -41,6 +42,7 @@ FILES = (
     "main.py", "runner.py", "tronclass_client.py",
     "homework_ai.py", "homework_codex.py", "homework_codex_files.py", "homework_deepseek.py",
     "homework_engines.py", "homework_gemini.py", "homework_lab.py", "homework_lms.py",
+    "homework_inputs.py", "homework_jobs.py", "homework_steps.py", "homework_vision.py",
     "homework_materials.py", "homework_models.py", "homework_service.py", "homework_skill.py",
     "homework_workflow.py", "homework_workspace.py", "homework_preferences.py", "homework_evidence.py",
     "tests/fixtures/gemini_offline.cjs",
@@ -51,6 +53,8 @@ FILES = (
     "tests/test_homework_gemini.py", "tests/test_homework_lab.py", "tests/test_homework_lms.py",
     "tests/test_homework_models.py", "tests/test_homework_workflow.py", "tests/test_materials.py",
     "tests/test_platforms.py", "tests/test_workbench_ui.py", "tests/test_evidence.py",
+    "tests/test_pipeline.py", "tests/test_cli_jobs.py", "tests/test_project_steps.py",
+    "tests/test_inputs.py", "tests/test_vision.py",
     "tests/test_workspace.py", "tests/test_student_flow.py",
 )
 

@@ -64,19 +64,24 @@ def check_images(engine, materials, description, transcribed, feedback):
 
 
 def generate(*, engine, model, effort, api_key=None, cancel=None, progress=None, probe=False,
-             transcribed=False, **args):
+             transcribed=False, images=(), vision_covered=(), **args):
     model, effort = validate(engine, model, effort)
-    check_images(engine, args["materials"], args["description"], transcribed, args.get("feedback", ""))
+    check_images(engine, [p for p in args["materials"] if p not in vision_covered],
+                 "" if vision_covered else args["description"], transcribed, args.get("feedback", ""))
+    if transcribed:
+        args["materials"] = [p for p in args["materials"] if not has_images([p])]
     if engine == "deepseek":
         ask = partial(homework_deepseek.ask, model=model, effort=effort, api_key=api_key,
                       limit=2048 if probe else 16384)
     else:
         import homework_gemini
         ask = partial(homework_gemini.ask, model=model, effort=effort, cancel=cancel, api_key=api_key)
+        if images:
+            ask = partial(ask, images=images)
     if progress:
         progress(label(engine, model, effort) + " 正在生成")
     start = time.monotonic()
-    result = homework_ai.generate(**args, ask=ask, probe=probe)
+    result = homework_ai.generate(**args, ask=ask, probe=probe, cancel=cancel)
     if cancel and cancel.is_set():
         raise homework_codex.Cancelled()
     result["checks"].insert(0, f"{NAMES[engine]} · 耗时 {round(time.monotonic()-start)} 秒")
@@ -94,8 +99,8 @@ def test_engine(engine, model="", effort="", *, api_key=None, cancel=None, progr
             result = homework_codex.generate(**args, model=model, effort=effort, cancel=cancel, progress=progress)
             name = homework_codex.label(model, effort)
         elif engine == "api":
-            result = homework_ai.generate(**args)
-            name = homework_ai.ai_model()
+            result = homework_ai.generate(**args, model=model, effort=effort, cancel=cancel)
+            name = model or homework_ai.ai_model()
         else:
             result = generate(**args, engine=engine, model=model, effort=effort, api_key=api_key,
                               cancel=cancel, progress=progress)

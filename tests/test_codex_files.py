@@ -1,4 +1,5 @@
 """Exercise the Codex file boundary with pure local fixtures and no agent calls."""
+from hashlib import sha256
 import io
 import json
 import os
@@ -94,6 +95,20 @@ class CodexFilesTests(unittest.TestCase):
         self.assertNotIn("script", body)
         self.assertNotIn("metadata-secret", body)
 
+    def test_zip_module_paths_survive_duplicate_basenames(self):
+        archive = self.root / "工程.zip"
+        with ZipFile(archive, "w") as z:
+            z.writestr("train/main.py", "training")
+            z.writestr("test/main.py", "testing")
+            z.writestr("src/app.mjs", "module")
+            z.writestr("../ignored.py", "unsafe")
+        task = self.prepare([archive])
+        self.assertEqual({item["relative"]:(self.work / item["path"]).read_bytes() for item in task["files"]},
+                         {"工程.zip/train/main.py": b"training", "工程.zip/test/main.py": b"testing",
+                          "工程.zip/src/app.mjs": b"module"})
+        self.assertTrue(all(item["path"].endswith(".txt") for item in task["files"]))
+        self.assertTrue(task["warnings"])
+
     @patch("homework_codex._run")
     def test_required_copy_failure_stops_before_agent(self, run):
         for name in ("无文字.pdf", "格式错误.png", "空白.ipynb", "错误编码.py", "空白.txt"):
@@ -118,6 +133,47 @@ class CodexFilesTests(unittest.TestCase):
         self.assertEqual(len(task["files"]), 32)
         self.assertEqual(task["files"][0]["name"], image.name)
         self.assertTrue((self.work / task["files"][0]["path"]).is_file())
+
+    def test_visible_sheet_and_zip_datasets_with_verified_manifest(self):
+        path = self.root / "个人材料" / ("a" * 32) / "实验数据.xlsx"
+        path.parent.mkdir(parents=True)
+        with ZipFile(path, "w") as z:
+            z.writestr("xl/workbook.xml", '<workbook xmlns:r="urn:test"><sheets>'
+                       '<sheet name="采样" r:id="r1"/></sheets></workbook>')
+            z.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="r1" '
+                       'Type="urn:test/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+            z.writestr("xl/worksheets/sheet1.xml", '<worksheet><sheetData>'
+                       '<row><c><v>3.14</v></c><c><f>SUM(A1)</f><v>cache</v></c></row>'
+                       '<row hidden="1"><c><v>private</v></c></row></sheetData></worksheet>')
+        archive = self.root / "样例.zip"
+        with ZipFile(archive, "w") as z:
+            z.writestr("train/data.csv", "train")
+            z.writestr("test/data.csv", "test")
+        staged = []
+        prepare(self.work, title="计算", course="数据处理", description="任务", context="", feedback="",
+                materials=[path, archive], required_data={path, archive}, staged_inputs=staged)
+        task = json.loads((self.work / "input/task.json").read_text(encoding="utf-8"))
+        self.assertEqual(staged, task["files"])
+        self.assertEqual(staged[0]["origin"], "个人材料")
+        self.assertIn("工作表 采样", staged[0]["relative"])
+        self.assertEqual(staged[0]["name"], "实验数据-sheet-1.csv")
+        self.assertEqual(len({record["name"] for record in staged}), 3)
+        self.assertNotIn(str(self.root), str(staged))
+        for item, expected in zip(staged, (b"3.14\r\n", b"train", b"test")):
+            self.assertEqual((self.work / item["path"]).read_bytes(), expected)
+            self.assertEqual(item["size"], len(expected))
+            self.assertEqual(item["sha256"], sha256(expected).hexdigest())
+
+    @patch("homework_codex._run")
+    def test_optional_incomplete_dataset_prevents_partial_run(self, run):
+        bad = self.root / "broken.zip"
+        with ZipFile(bad, "w") as z:
+            z.writestr("samples.csv", "a,b")
+            z.writestr("data.xlsx", "broken")
+        with self.assertRaisesRegex(ValueError, "broken.zip"):
+            homework_codex.generate(title="计算", course="数据处理", description="任务", context="",
+                                    materials=[bad], output=self.output)
+        run.assert_not_called()
 
     def test_text_reports_and_nested_zip_only_include_listed_files(self):
         self.prepare()

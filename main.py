@@ -2,13 +2,123 @@
 Main CLI Entry for Shenzhen University Changke Fetcher (深圳大学荔园畅课资料拉取软件)
 """
 import argparse
+from contextlib import redirect_stderr, redirect_stdout
+import json
+import os
+import re
+import stat
 import sys
 from pathlib import Path
 
-from auth import get_authenticated_session
-from config import DEFAULT_DOWNLOAD_DIR
-from runner import run_pipeline
-from tronclass_client import Course, TronClassClient
+
+_ACCOUNT = r"[1-9][0-9]{0,18}"
+_TASK = re.compile(f"{_ACCOUNT}-{_ACCOUNT}")
+_TASK_STATUSES = {"pending", "ready", "error", "blocked", "generated", "inactive", "uncertain",
+                  "submitting", "submitted"}
+_JOB_STATUSES = {"queued", "running", "paused", "failed", "done", "stale"}
+_STAGES = {"等待开始", "核对资料", "准备输入", "生成方案", "执行实验", "修复实验", "生成交付", "排版检查", "已完成"}
+
+
+class _StatusError(ValueError):
+    def __init__(self, code, text):
+        super().__init__(text)
+        self.code = code
+
+
+def get_authenticated_session(**kwargs):
+    # --status must be usable without starting browser or credential handling.
+    from auth import get_authenticated_session as authenticate
+    return authenticate(**kwargs)
+
+
+def _directory(value, *, offline=False):
+    if value or os.getenv("CHANGKE_DOWNLOAD_DIR"):
+        return Path(value or os.environ["CHANGKE_DOWNLOAD_DIR"]).expanduser()
+    if offline:
+        # Importing config initializes writable paths and probes the credential
+        # directory. Only search existing download roots in a status process.
+        project = Path(__file__).resolve().parent
+        candidates = [project / "downloads"]
+        if getattr(sys, "frozen", False) and os.name == "nt":
+            candidates.append(Path(sys.executable).resolve().parent / "app" / "downloads")
+        candidates.extend((Path.home() / "Downloads" / "荔园畅课下载", Path.home() / "Changke_Downloads"))
+        existing = list(dict.fromkeys(p for p in candidates if (p / "待办作业").is_dir()))
+        if not existing:
+            raise FileNotFoundError()
+        if len(existing) > 1:
+            raise _StatusError("directory_required", "检测到多个待办目录，请通过 --dir 指定下载目录。")
+        return existing[0]
+    from config import DEFAULT_DOWNLOAD_DIR
+    return DEFAULT_DOWNLOAD_DIR
+
+
+def _summary(key, task, job):
+    # The queue also has private inputs, filenames, model labels and experiment logs.
+    # Only enumerate known values; a corrupted local index must not print arbitrary text.
+    if not _TASK.fullmatch(key) or not isinstance(task, dict) or task.get("id", key) != key:
+        raise ValueError("本地任务编号无效。")
+    kind = task.get("kind")
+    status = task.get("status")
+    if status in ("review", "simulated"):
+        status = "generated"
+    attempt = job.get("attempt", 0)
+    return {
+        "id": key,
+        "type": kind if kind in ("homework", "exam", "quiz", "test", "discussion", "survey") else "other",
+        "status": status if status in _TASK_STATUSES else "unknown",
+        "job_status": job["status"] if job.get("status") in _JOB_STATUSES else None,
+        "stage": job["stage"] if job.get("stage") in _STAGES else None,
+        "attempt": attempt if type(attempt) is int and attempt >= 0 else 0,
+        "resumable": job.get("resumable") is True,
+        "can_reuse": job.get("can_reuse") is True,
+    }
+
+
+def _summaries(root, tasks, selected):
+    from homework_jobs import Store
+    if not isinstance(tasks, dict):
+        raise ValueError("本地待办记录损坏。")
+    if selected and selected not in tasks:
+        raise _StatusError("task_not_found", "本地未找到该任务。")
+    jobs = {row["id"]: row for row in Store(root).public(tasks)}
+    return [_summary(key, task, jobs.get(key, {})) for key, task in tasks.items()
+            if not selected or key == selected]
+
+
+def _offline_status(directory, account, selected):
+    # Do not construct HomeworkWorkflow: its constructor creates directories
+    # and may recover interrupted jobs. Check for junctions as well as symlinks.
+    base = directory.absolute() / "待办作业"
+    if ".." in base.parts:
+        raise ValueError("资料目录不允许包含上级路径。")
+
+    def check(path, *, file=False):
+        info = path.lstat()
+        valid = (stat.S_ISREG(info.st_mode) and info.st_nlink == 1) if file else stat.S_ISDIR(info.st_mode)
+        if not valid or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("本地待办目录或索引无效，请检查是否含有链接。")
+
+    for part in (*reversed(base.parents), base):
+        check(part)
+    if account is None:
+        accounts = [p.name for p in base.iterdir() if re.fullmatch(_ACCOUNT, p.name)]
+        if not accounts:
+            raise FileNotFoundError()
+        if len(accounts) != 1:
+            raise _StatusError("account_required", "检测到多个账号，请通过 --account 指定账号编号。")
+        account = accounts[0]
+    root = base / account
+    check(root)
+    index = root / ".tasks.json"
+    check(index, file=True)
+    try:
+        check(root / ".jobs.json", file=True)
+    except FileNotFoundError:
+        pass
+    state = json.loads(index.read_text(encoding="utf-8"))
+    if not isinstance(state, dict):
+        raise ValueError("本地待办记录损坏。")
+    return _summaries(root, state.get("tasks"), selected)
 
 
 def parse_selection(input_str: str, max_count: int) -> list[int]:
@@ -37,7 +147,29 @@ def parse_selection(input_str: str, max_count: int) -> list[int]:
 
 
 def main():
+    if "--json" not in sys.argv[1:]:
+        return _main()
+    # Suppress all nested progress, including argparse's verbatim argument
+    # echo and library diagnostics. Only write our own one-line result.
+    code = 0
+    with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stdout(sink), redirect_stderr(sink):
+        try:
+            result = _main()
+            code = 0 if result["ok"] else 1
+        except SystemExit as exc:
+            code = 2 if exc.code in (0, 2) else 1
+            result = {"ok": False, "error": "invalid_arguments" if code == 2 else "operation_failed"}
+        except Exception:
+            code = 1
+            result = {"ok": False, "error": "operation_failed"}
+    print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
+    if code:
+        raise SystemExit(code)
+
+
+def _main():
     parser = argparse.ArgumentParser(
+        allow_abbrev=False,
         description="荔园畅课助手 · 作业工作台与资料下载",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
@@ -47,9 +179,11 @@ def main():
   python3 main.py -d /path/to/my_courses  # 指定存储目录
   python3 main.py --course-ids 31761      # 仅下载指定课程 ID
   python3 main.py --relogin               # 强制重新唤起登录
+  python3 main.py --status --json         # 只读查询本地任务和队列
+  python3 main.py --resume 123-456        # 使用原模型继续任务
         """,
     )
-    parser.add_argument("-d", "--dir", type=str, default=None, help=f"下载保存目录（默认: {DEFAULT_DOWNLOAD_DIR}）")
+    parser.add_argument("-d", "--dir", type=str, default=None, help="下载保存目录，默认使用工作台下载目录")
     parser.add_argument("--relogin", action="store_true", help="强制重新弹出登录界面")
     parser.add_argument("--all", action="store_true", help="自动全选所有课程执行下载")
     parser.add_argument("--course-ids", type=str, default=None, help="指定下载的课程ID列表，逗号分隔，例如: 31761,31762")
@@ -59,14 +193,33 @@ def main():
     todos.add_argument("--todos", action="store_true", help="只读同步待办、附件及相关课程资料，不调用 AI")
     todos.add_argument("--prepare", action="store_true", help="同步并生成所有待生成作业，不提交")
     todos.add_argument("--generate", metavar="课程ID-活动ID", help="只生成指定的已同步作业，不提交")
+    todos.add_argument("--status", nargs="?", const="", metavar="课程ID-活动ID", help="离线查看本地作业和队列状态")
+    todos.add_argument("--resume", metavar="课程ID-活动ID", help="使用原模型从已保存的阶段继续生成")
+    todos.add_argument("--reuse", metavar="课程ID-活动ID", help="复用已核对的实验结果重新撰写报告")
     todos.add_argument("--test-engine", action="store_true", help="用合成数据实际生成并核对报告，不连接畅课")
+    parser.add_argument("--account", help="离线查询时的本地账号编号")
+    parser.add_argument("--json", action="store_true", help="输出单个 JSON 对象，隐藏进度和私人内容")
     parser.add_argument("--engine", choices=("codex", "api", "deepseek", "gemini"), help="仅为本次生成指定引擎")
     parser.add_argument("--model", help="本次使用的模型名称")
     parser.add_argument("--effort", help="推理强度，如 medium、high，以所选模型支持为准")
-    parser.add_argument("--feedback", help="单次 --generate 的补充要求")
+    parser.add_argument("--feedback", help="单次 --generate 或 --reuse 的补充要求")
 
     parser.add_argument("--confirm-transcription", action="store_true", help="已核对全部图片或扫描件，并在 --feedback 中补足要求")
     args = parser.parse_args()
+    offline = args.status is not None
+    if args.account is not None and (not offline or not re.fullmatch(_ACCOUNT, args.account)):
+        parser.error("--account 仅可用于 --status，请填写有效账号编号")
+    if offline and args.relogin:
+        parser.error("--status 离线读取任务，不可与 --relogin 一起使用")
+    for value in (args.generate, args.resume, args.reuse, args.status or None):
+        if value is not None and not _TASK.fullmatch(value):
+            parser.error("请填写完整的课程ID-活动ID")
+    single = args.generate or args.resume or args.reuse
+    action = ("status" if offline else "generate" if args.generate else "resume" if args.resume else
+              "reuse" if args.reuse else "todos" if args.todos else "prepare" if args.prepare else
+              "test-engine" if args.test_engine else "")
+    if args.json and not action:
+        parser.error("--json 请配合作业、状态查询或引擎测试命令使用")
     if args.confirm_transcription and not (args.generate and (args.feedback or "").strip()):
         parser.error("--confirm-transcription 需要与 --generate 及非空 --feedback 一起使用")
     if args.no_courseware and args.no_homework:
@@ -76,33 +229,51 @@ def main():
         if args.all or any(not (v.isascii() and v.isdecimal() and len(v) <= 19 and int(v) > 0) for v in ids):
             parser.error("请仅用逗号分隔有效课程编号，且不要同时指定 --all")
         specified_ids = {int(v) for v in ids}
-    if (args.all or args.course_ids or args.no_courseware or args.no_homework) and (
-            args.todos or args.prepare or args.generate or args.test_engine):
+    if (args.all or args.course_ids or args.no_courseware or args.no_homework) and action:
         parser.error("资料下载参数无法限定作业生成范围，请分开执行")
     options = args.model is not None or args.effort is not None
-    if args.generate is not None and not args.generate.strip():
-        parser.error("请填写完整的课程ID-活动ID")
     if (args.engine or options) and not (args.prepare or args.generate or args.test_engine):
         parser.error("--engine、--model、--effort 请配合 --prepare、--generate 或 --test-engine 使用")
-    if args.feedback is not None and not args.generate:
-        parser.error("--feedback 仅与 --generate 一起使用")
-    if options and args.engine == "api":
-        parser.error("兼容 API 的模型由 CHANGKE_AI_MODEL 指定")
-    if args.todos or args.prepare or args.generate or args.test_engine:
+    if args.feedback is not None and not (args.generate or args.reuse):
+        parser.error("--feedback 仅与 --generate 或 --reuse 一起使用")
+    if offline:
+        try:
+            rows = _offline_status(_directory(args.dir, offline=True), args.account, args.status)
+        except _StatusError as exc:
+            if args.json:
+                return dict(ok=False, action=action, error=exc.code)
+            sys.exit(str(exc))
+        except FileNotFoundError:
+            if args.json:
+                return dict(ok=False, action=action, error="index_not_found")
+            sys.exit("没有找到本地任务，请检查下载目录、账号或先同步待办。")
+        except (OSError, LookupError, TypeError, ValueError, RuntimeError, AttributeError):
+            if args.json:
+                return dict(ok=False, action=action, error="invalid_index")
+            sys.exit("无法读取本地任务或队列，请检查目录与索引。")
+        if args.json:
+            return dict(ok=True, action=action, tasks=rows)
+        for row in rows:
+            print(row["id"], row["status"], row["job_status"] or "未入队", row["stage"] or "",
+                  "可继续" if row["resumable"] else "", "可复用" if row["can_reuse"] else "")
+        if not rows:
+            print("当前没有本地任务。")
+        return
+    if action:
         from homework_lms import HomeworkLMS
         from homework_workflow import HomeworkWorkflow, message
         try:
             state = {}
             if not args.test_engine:
                 api = HomeworkLMS(get_authenticated_session(force_relogin=args.relogin))
-                directory = Path(args.dir).expanduser() if args.dir else DEFAULT_DOWNLOAD_DIR
+                directory = _directory(args.dir)
                 flow = HomeworkWorkflow(api, api.account(), directory, progress=print)
                 state = flow.state
                 # A command-line choice applies only to this invocation.
                 flow.use_task_ai = not (args.engine or options)
             engine = "off"
-            if args.generate:
-                task = flow.state["tasks"].get(args.generate)
+            if single:
+                task = flow.state["tasks"].get(single)
                 if not task:
                     sys.exit("未找到该作业，请先用 --todos 同步并核对编号。")
             if args.prepare or args.generate or args.test_engine:
@@ -112,16 +283,41 @@ def main():
                 import homework_engines
                 import homework_gemini
                 import homework_models
-                engine = args.engine or ("codex" if options or args.test_engine else state.get("engine"))
-                if args.generate and flow.use_task_ai and task.get("ai_override"):
-                    override = task["ai_override"]
+                import homework_preferences
+                engine = args.engine or ("codex" if args.test_engine else state.get("engine"))
+                # Model IDs and reasoning levels are provider-specific. A level alone
+                # must never redirect assignment data to a different service.
+                if args.generate and not args.engine and task.get("ai_override"):
+                    override = homework_preferences.choice(task["ai_override"])
                     engine = override["engine"]
-                    state = {**state, engine + "_model": override["model"], engine + "_effort": override["effort"]}
+                    # An empty task-level API model inherits the account model
+                    # before consulting the environment. Effort remains task-specific.
+                    selected = override["model"] or (state.get("api_model", "") if engine == "api" else "")
+                    state = {**state, engine + "_model": selected, engine + "_effort": override["effort"]}
+                elif options and not args.engine and not args.test_engine:
+                    if args.prepare and any(t.get("ai_override") and t.get("can_generate")
+                                            for t in state["tasks"].values()):
+                        parser.error("存在任务专属模型，批量覆盖模型或强度时请用 --engine 指定本次引擎")
+                    if state.get("smart_routing") is True:
+                        allowed = state.get("route_engines", [])
+                        if engine == "off" or len(allowed) != 1 or allowed[0] not in homework_engines.ENGINES:
+                            parser.error("智能路由未确定唯一引擎，指定模型或强度时请同时指定 --engine")
+                        engine = allowed[0]
+                    elif engine == "off" and args.model:
+                        # Preserve the original single-provider --model shorthand.
+                        engine = "codex"
                 if engine is None:
-                    engine = "api" if homework_ai.ai_model() else "codex"
+                    engine = "api" if state.get("api_model") or homework_ai.ai_model() else "codex"
                 model = effort = ""
                 key = None
-                if engine == "codex":
+                if (not args.test_engine and flow.use_task_ai and state.get("smart_routing") is True
+                        and engine != "off" and not (args.generate and task.get("ai_override"))):
+                    from homework_service import cli_routing
+                    flow.desktop_settings = cli_routing(state)
+                    if not flow.desktop_settings(state)["route_ready"]:
+                        sys.exit("允许使用的引擎均未就绪，请检查智能路由设置。")
+                    print("已按本机路由设置为每个任务单独选用引擎。")
+                elif engine == "codex":
                     ready, status = homework_codex.detect()
                     if not ready:
                         sys.exit(status)
@@ -148,7 +344,7 @@ def main():
                     model, effort = homework_engines.validate(engine, model, effort)
                     if engine == "deepseek":
                         key = homework_deepseek.key()
-                        if not key and sys.stdin.isatty():
+                        if not key and not args.json and sys.stdin.isatty():
                             from getpass import getpass
                             key = homework_deepseek.key(getpass("DeepSeek API Key（仅本次使用）: "))
                         if not key:
@@ -161,26 +357,55 @@ def main():
                         flow.engine_override = model, effort
                         flow.deepseek_key = key
                     print("本次生成引擎", homework_engines.label(engine, model, effort))
-                elif engine != "api" or not homework_ai.ai_model():
-                    sys.exit("当前生成引擎未启用或配置不完整，可指定 --engine codex。")
+                elif engine == "api":
+                    model = args.model if args.model is not None else state.get("api_model")
+                    effort = args.effort if args.effort is not None else (
+                        "" if args.model is not None else state.get("api_effort", ""))
+                    model, effort = homework_preferences.api_choice(model or homework_ai.ai_model(), effort)
+                    if not model or not homework_ai._endpoint():
+                        sys.exit("请指定兼容 API 地址和模型。")
+                    if not args.test_engine:
+                        flow.api_override = model, effort
+                    print("本次生成引擎", model, effort)
                 else:
-                    print("本次生成引擎", homework_ai.ai_model())
+                    sys.exit("当前生成引擎未启用或配置不完整，可指定 --engine codex。")
             if args.test_engine:
                 print(homework_engines.test_engine(engine, model, effort, api_key=key, progress=print))
+                if args.json:
+                    return dict(ok=True, action=action, engine=engine)
                 return
-            if args.generate:
-                flow.run("generate_text" if args.confirm_transcription else "generate", args.generate, task["version"], args.feedback or "", engine=engine)
-                tasks = [flow.state["tasks"][args.generate]]
+            if single:
+                flow.run("generate_text" if args.confirm_transcription else action, single,
+                         task["version"], args.feedback or "", engine=engine)
+                tasks = [flow.state["tasks"][single]]
             else:
                 flow.run("sync", prepare=args.prepare, engine=engine)
                 tasks = flow.state["tasks"].values()
+            failed = any(task.get("status") == "error" or task.get("sync_error") or
+                         (single and (task.get("status") == "blocked" or task.get("last_error")))
+                         for task in tasks)
+            if args.prepare:
+                # An unrelated paused job is useful to report, but only the
+                # current batch should affect this command's exit code.
+                failed = failed or any(row.get("group") == flow.group and row.get("status") != "done"
+                                       for row in flow.jobs.read().values())
+            if args.json:
+                rows = _summaries(flow.root, flow.state["tasks"], single)
+                if single:
+                    failed = failed or any(row["job_status"] in ("paused", "failed") for row in rows)
+                return dict(ok=not failed, action=action, tasks=rows, **({"error": "incomplete"} if failed else {}))
             for task in tasks:
                 print(f"[{task['status']}] {task['id']}  {task['course']} · {task['title']}  {task['message']}")
             print(f"本地目录 {flow.root}")
+            if failed:
+                sys.exit(1)
         except Exception as exc:
             sys.exit(message(exc))
         return
 
+    from config import DEFAULT_DOWNLOAD_DIR
+    from runner import run_pipeline
+    from tronclass_client import Course, TronClassClient
     print("\n" + "#" * 68)
     print("    荔园畅课助手 · 资料下载")
     print("#" * 68)

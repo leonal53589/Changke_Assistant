@@ -1,4 +1,5 @@
 """Offline tests. The actual CLI, OAuth files and provider are never contacted."""
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import homework_gemini as gemini
+from PIL import Image
 from homework_codex import Cancelled
 from homework_models import EngineUnavailable
 
@@ -79,6 +81,20 @@ class GeminiTests(unittest.TestCase):
         self.cache.unlink()
         self.assertIn("登录", gemini.detect()[1])
         self.assertEqual(len(self.calls), 2)
+
+    def test_preload_uses_only_generated_names_and_verified_pixels(self):
+        with self.assertRaises(ValueError):
+            self.ask(images=["@.env"])
+        self.assertFalse(self.calls)
+        buf = io.BytesIO()
+        Image.new("RGB", (3, 2), "orange").save(buf, "PNG")
+        self.ask(images=[buf.getvalue() + b"strip-me"])
+        args, cwd, _, payload, *_ = self.calls[-1]
+        task, name = payload.split(b"@")
+        self.assertEqual(json.loads(task), TASK)
+        self.assertEqual(name.strip(), b"image-01.png")
+        self.assertNotIn("image-01.png", str(args))
+        self.assertFalse(cwd.parent.exists())
 
     def test_isolated_single_turn_and_real_thinking_level(self):
         self.assertEqual(self.ask(), '{"sum":19}')

@@ -87,3 +87,8 @@ desktop.ini
 *.log
 .test_*
 .perm_*
+
+# Local generation journal and private experiment snapshots
+.jobs.json
+.jobs.lock
+.experiments/

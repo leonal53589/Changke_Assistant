@@ -10,7 +10,7 @@ Google 于 2026 年 6 月 18 日[停止向个人账号、Google AI Pro 和 Ultra
 
 ## 请求范围
 
-每次文本推理使用独立的临时目录。工作台在 [Gemini 非交互模式](https://geminicli.com/docs/cli/headless/)中通过标准输入发送 JSON，固定模型，限制为一轮，禁用工具、扩展、技能、钩子和 MCP。系统指令、配置和会话文件随临时目录清理。检测到可能覆盖这些设置的系统级 Gemini 配置时会暂停调用。Gemini CLI 收到的是文字，不会收到畅课 Cookie、原始作业文件或图片。若需要核对图片，请补充文字说明。
+每次推理使用独立的临时目录。工作台在 [Gemini 非交互模式](https://geminicli.com/docs/cli/headless/)中通过标准输入发送 JSON，固定模型，限制为一轮，禁用工具、扩展、技能、钩子和 MCP。系统指令、配置和会话文件随临时目录清理。检测到可能覆盖这些设置的系统级 Gemini 配置时会暂停调用。默认只发送文字。可按账号开启[图片输入或本机 OCR](vision.md)。启用图片输入后，助手用固定名称预加载重编码的 PNG，材料中的 @ 引用会先转义。CLI 不会收到畅课 Cookie 或原始作业文件。
 
 模型按 CLI 支持的直接调用名称列出。通过 [CLI 配置](https://geminicli.com/docs/reference/configuration/) 将选择映射到原生 [thinkingLevel](https://ai.google.dev/gemini-api/docs/thinking)，留空按当前工作台默认的 high 处理。Gemini 3.8 Flash 和 3.1 Pro Preview 提供 low、medium、high。3.5 Flash Lite 和 3 Flash Preview 另提供 minimal。CLI 会对部分旧名称自动切换模型，工作台已排除这些名称及[已自动转发的 2.5 Pro](https://ai.google.dev/gemini-api/docs/deprecations)。
 
@@ -22,4 +22,4 @@ Google 于 2026 年 6 月 18 日[停止向个人账号、Google AI Pro 和 Ultra
 CHANGKE_TEST_GEMINI_CLI=1 python3 -m unittest discover -s tests -p test_gemini_contract.py -v
 ```
 
-该测试默认跳过。显式开启后会为 CLI 预加载本地模拟服务，禁止 Node 网络连接并使用假密钥。它逐项检查 14 种模型与强度组合的实际请求路径、JSON 格式、工具声明和请求次数，并用模拟响应生成 Word，核对平均值 5 和极差 6。该测试不能验证线上 Google 账号权限或模型的作答质量。
+该测试默认跳过。显式开启后会为 CLI 预加载本地模拟服务，禁止 Node 网络连接并使用假密钥。它逐项检查 14 种模型与强度组合的实际请求路径、JSON 格式、工具声明和请求次数，并用模拟响应生成 Word，核对平均值 5 和极差 6。它还会核对两张合成图片的实际请求顺序、像素文件摘要和零工具声明。该测试不能验证线上 Google 账号权限或模型的作答质量。

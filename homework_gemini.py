@@ -1,4 +1,4 @@
-"""Gemini CLI 0.64: single-turn, tool-free text requests in a disposable profile."""
+"""Gemini CLI 0.64: single-turn, tool-free requests in a disposable profile."""
 from __future__ import annotations
 
 import json
@@ -246,7 +246,8 @@ def detect(api_key=None) -> tuple[bool, str]:
         return False, "无法启动 Gemini CLI，请检查安装与 Node.js。"
 
 
-def ask(*, system: str, task: dict, model: str, effort: str, cancel=None, api_key=None) -> str:
+def ask(*, system: str, task: dict, model: str, effort: str, cancel=None, api_key=None, images=()) -> str:
+    from homework_vision import checked_images
     if cancel and cancel.is_set():
         raise Cancelled()
     if not isinstance(model, str) or not isinstance(effort, str):
@@ -260,6 +261,10 @@ def ask(*, system: str, task: dict, model: str, effort: str, cancel=None, api_ke
     # The CLI parses slash commands and expands @file references *before* tool policies.
     # A JSON object cannot start with slash, and \u0040 preserves the original value.
     payload = json.dumps(task, ensure_ascii=False, allow_nan=False).replace("@", r"\u0040").encode()
+    # Only our generated basenames can trigger CLI preloading. Never pass a
+    # user-controlled path, prompt or @ reference on the command line.
+    files = {f"image-{i:02}.png": data for i, data in enumerate(checked_images(images), 1)}
+    payload += b"".join(f"\n@{name}\n".encode("ascii") for name in files)
     if len(payload) > 8 * _MIB:
         raise ValueError("Gemini 的文本输入超过 8 MiB，请减少材料。")
     secret = key(api_key)
@@ -269,6 +274,9 @@ def ask(*, system: str, task: dict, model: str, effort: str, cancel=None, api_ke
             root = Path(tmp).resolve()
             env = _profile(root, cmd[0], system, model, effort, bool(secret))
             _version(cmd, root, env, cancel)
+            for name, data in files.items():
+                with (root / "job" / name).open("xb") as stream:
+                    stream.write(data)
             if secret:
                 env["GEMINI_API_KEY"] = secret
             args = [*cmd, "--prompt", "请只返回 JSON 对象。", "--output-format", "json",

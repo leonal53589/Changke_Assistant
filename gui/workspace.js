@@ -1,13 +1,14 @@
 // All paths sent back to Python are opaque indexes into this task + version.
 // File selection itself is handled by the platform's native file picker.
-function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines, selectOptions, effortLabel, showSection}) {
+function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines, selectOptions, effortLabel,
+  showSection, jobFor, jobLabel, apiEfforts}) {
   const $ = id => document.getElementById(id);
   const dlg = $("workDialog"), body = $("workBody"), apply = $("workApply"), hint = $("workHint");
   const nameOf = path => path.split(/[\\/]/).pop();
   const listIDs = {materials:"taskInputs", personal:"personalFiles", files:"taskOutputs"};
   const choices = {inherit:"跟随默认", manual:"仅手动", auto:"自动生成"};
   const tones = {image:/^(png|jpe?g|webp|gif)$/i, doc:/^(docx?|md|txt)$/i, data:/^(csv|tsv|xlsx?|json)$/i, pdf:/^pdf$/i};
-  let modalTask, courseSnapshot, request = 0, invalid = false, saving = false, bases = [];
+  let modalTask, courseSnapshot, request = 0, invalid = false, saving = false, bases = [], dequeue = false;
   let repaint = () => {};
   function button(label, handler, cls="btn-secondary btn-sm") {
     const b = text("button", label, cls);
@@ -36,9 +37,11 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
   function clearModal() {
     request++;
     modalTask = null;
+    dequeue = false;
     apply.onclick = null;
     for (const node of [body, hint, $("workTarget"), $("workTitle")]) node.replaceChildren();
   }
+  const locked = () => dequeue ? read().locked : read().disabled;
   dlg.addEventListener("close", () => { if (!dlg.open) clearModal(); });
   function stale() {
     const {selected:current,board} = read();
@@ -51,10 +54,11 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
       dlg.close();
       clearModal();
       if (!saving) showToast("作业已更新，请重新打开。");
-    } else apply.disabled = read().disabled || invalid || saving;
+    } else apply.disabled = locked() || invalid || saving;
   }
-  function dialog(title, label, confirm, selected = read().selected) {
+  function dialog(title, label, confirm, selected = read().selected, allowDequeue = false) {
     clearModal();
+    dequeue = allowDequeue;
     modalTask = selected;
     invalid = saving = false;
     dlg.classList.toggle("preview-dialog", !confirm);
@@ -65,9 +69,9 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
     $("workDismiss").textContent = confirm ? "取消" : "关闭";
     apply.hidden = !confirm;
     apply.textContent = label;
-    apply.disabled = read().disabled;
+    apply.disabled = locked();
     if (confirm) apply.onclick = async () => {
-      if (read().disabled || invalid || saving || stale()) return checkModal();
+      if (locked() || invalid || saving || stale()) return checkModal();
       const token = request;
       apply.disabled = saving = true;
       try {
@@ -86,6 +90,36 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
     // WebKit restores a previous scroll offset when the same dialog is reused.
     body.scrollTop = 0;
   }
+  function promptJob(name, task, job) {
+    const remove = name === "dequeue", reuse = name === "reuse";
+    const feedback = text("textarea","");
+    const label = remove ? "移出队列" : reuse ? "复用实验结果" : "从断点继续";
+    dialog(label, remove ? "确认移出" : reuse ? "生成报告" : "继续生成", t => {
+      const latest = jobFor(t);
+      if (!latest || latest.status !== job.status || latest.updated_at !== job.updated_at) {
+        error("任务进度已变化，请重新打开。");
+        return false;
+      }
+      return action(name,t,reuse ? feedback.value.trim() : "");
+    }, task, remove);
+    if (remove) {
+      body.append(text("p","将本题从队列中移出，保留本机已有的作业文件。"));
+      return;
+    }
+    body.append(text("p",reuse ? "使用本机保存的成功实验结果撰写报告，跳过重新运行实验。若已更改代码或数据，请重新生成。" :
+      "从已保存的进度继续" + (job.stage ? "（" + job.stage + "）" : "") + "。未完成的阶段可能需要再次请求模型。"));
+    body.append(text("p","沿用任务开始时的模型 " + (jobLabel(job) || engines[taskAI(task).engine]) +
+      "，将发送作业材料、实验结果和补充要求。" +
+      (task.personal?.length ? "包括 " + task.personal.length + " 份个人材料。" : ""),"work-explain"));
+    if (reuse) {
+      feedback.rows = 3;
+      feedback.placeholder = "例如，补充讨论误差来源并保留原始数据表";
+      const field = text("label","报告要求（可选）","reuse-field");
+      field.append(feedback);
+      body.append(field);
+    }
+    hint.textContent = "可能产生费用";
+  }
   function formRow(label, id, container) {
     const select = text("select", "");
     select.id = id;
@@ -99,43 +133,63 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
     const {selected:t, board:b} = read();
     const saved = t.ai_override;
     dialog("本题模型", "保存选择", task => action("task_ai", task, JSON.stringify(!engine.value ? {} :
-      {engine:engine.value, model:engine.value === "api" ? "" : model.value,
-        effort:engine.value === "api" ? "" : effort.value})));
+      {engine:engine.value, model:engine.value === "api" ? custom.value.trim() : model.value,
+        effort:effort.value})));
     const fields = text("div","","model-fields task-model-fields");
     const engine = formRow("本题使用", "overrideEngine", fields);
     const model = formRow("模型", "overrideModel", fields);
+    const custom = text("input","");
+    custom.id = "overrideApiModel";
+    custom.setAttribute("aria-label","本题兼容 API 模型");
+    custom.type = "text";
+    custom.autocomplete = "off";
+    custom.spellcheck = false;
+    custom.placeholder = b.api_model ? "默认 · " + b.api_model : "服务支持的模型名";
+    model.parentElement.append(custom);
     const effort = formRow("推理强度", "overrideEffort", fields);
     const note = text("p", "", "work-explain");
     selectOptions(engine, [["", "跟随全局设置"], ...["codex","deepseek","gemini","api"].map(k =>
-      [k,engines[k] + (b[k+"_ready"] ? "" : "（未连接）")])], saved?.engine || "");
+      [k,engines[k] + (b[k+"_ready"] ? "" : k === "api" && b.api_available ? "（待填模型）" : "（未连接）")])], saved?.engine || "");
     function change(resetModel, resetEffort) {
-      const key = engine.value, hasChoices = !!key && key !== "api";
+      const key = engine.value, api = key === "api", ready = api ? b.api_available || b.api_ready : b[key+"_ready"];
       const catalog = b[key + "_models"] || [];
       const items = catalog.map(m => [m.id, m.name || m.id]);
       if (key === "codex") items.unshift(["","Codex 默认"]);
-      const current = saved?.engine === key ? saved : {model:b[key+"_model"], effort:b[key+"_effort"]};
-      const id = resetModel ? current.model || "" : model.value;
+      const current = saved?.engine === key ? saved : {model:api ? b.api_custom_model : b[key+"_model"], effort:b[key+"_effort"]};
+      if (api && resetModel) custom.value = current.model || "";
+      const id = api ? custom.value.trim() : resetModel ? current.model || "" : model.value;
       const m = catalog.find(item => item.id === id);
-      model.parentElement.hidden = effort.parentElement.hidden = !hasChoices;
-      const modelValid = selectOptions(model, items, id);
-      const levels = (m?.efforts || []).filter(Boolean).map(x=>[x, effortLabel(x)]);
+      model.parentElement.hidden = effort.parentElement.hidden = !key;
+      custom.hidden = !api;
+      model.hidden = api;
+      const modelValid = api ? !!(id || b.api_model) : selectOptions(model, items, id);
+      const levels = (api ? apiEfforts : m?.efforts || []).filter(Boolean).map(x=>[x, effortLabel(x)]);
       const defaultLevel = m?.default_effort ? "默认 · " + effortLabel(m.default_effort) : "模型默认";
       const level = resetModel ? current.effort || "" : resetEffort ? "" : effort.value;
       const levelValid = selectOptions(effort, [["",defaultLevel], ...levels], level);
       effort.disabled = !levels.length && !level;
-      invalid = !!key && (!b[key+"_ready"] || (hasChoices && (!modelValid || !levelValid)));
+      invalid = !!key && (!ready || !modelValid || !levelValid);
       note.classList.toggle("work-alert", invalid);
-      note.textContent = !key ? "跟随全局设置。当前为 " + (b.model || engines[b.engine] || "仅同步") + "。" :
-        !b[key+"_ready"] ? (b[key+"_status"] || engines[key] + " 尚未连接。") + " 请先在「AI 设置」中连接。" :
+      note.textContent = !key && b.smart_routing && b.engine !== "off" ? "跟随智能路由，按任务需要选择一个引擎。" +
+        (t.ai_override ? "" : taskAI(t).reason || "") :
+        !key ? "跟随全局设置。当前为 " + (b.model || engines[b.engine] || "仅同步") + "。" :
+        !ready ? (b[key+"_status"] || engines[key] + " 尚未连接。") + " 请先在「AI 设置」中连接。" :
+        api && !modelValid ? "请填写服务支持的模型名。" :
         invalid ? "该模型或推理强度已不可用，请重新选择。" :
-        key === "api" ? "使用兼容 API 的环境配置，当前模型为 " + b.api_model + "。" :
+        api ? "留空使用兼容 API 的全局模型。仅在服务支持 reasoning_effort 时指定强度。" :
         "仅影响本题后续生成，包括批量和按课程自动生成。已经生成的文件保持不变。";
+      const changed = key !== (saved?.engine || "") ||
+        !!key && (id !== (saved?.model || "") || level !== (saved?.effort || ""));
+      if (changed && (jobFor(t)?.resumable || jobFor(t)?.can_reuse))
+        note.textContent += " 更改本题模型后需重新生成，旧断点和实验结果不能继续复用。";
+      invalid ||= !changed;
       checkModal();
     }
     body.append(fields, note);
     hint.textContent = "只修改本题设置";
     engine.onchange = () => change(true);
     model.onchange = () => change(false, true);
+    custom.oninput = () => change(false);
     effort.onchange = () => change(false);
     change(true);
   };
@@ -399,34 +453,60 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
   }
 
   function runLog(task) {
-    const root = $("taskRuns"), runs = task.runs || [];
+    const root = $("taskRuns"), runs = task.runs || [], job = jobFor(task);
+    // A report may have failed after the experiment finished. Keep the successful
+    // run accessible even if this task still displays the previous report.
+    const separate = job?.runs?.length && JSON.stringify(job.runs) !== JSON.stringify(runs);
     const names = {check:"验证命令",command:"命令",experiment:"隔离 Python 实验",unavailable:"未能启动"};
     const artifacts = task.analysis?.artifacts || [];
     root.replaceChildren();
-    if (!runs.length) {
+    const total = runs.length + (separate ? job.runs.length : 0);
+    $("runCount").textContent = total;
+    $("runCount").hidden = !total;
+    if (job?.inputs?.length) {
+      const inputs = text("details","","lab-inputs");
+      inputs.open = true;
+      const verified = job.runs?.some(run=>["experiment","check"].includes(run.kind) && run.verified);
+      inputs.append(text("summary","实验输入清单 · " + job.inputs.length + " 个文件"),
+        text("p",verified ? "已有成功执行的记录。请结合代码核对传入的数据是否实际使用。" :
+          "以下是准备传入的数据，尚无成功执行的记录。","work-explain"));
+      const list = text("ul","");
+      for (const file of job.inputs) {
+        const row = text("li","");
+        const bytes = Number.isSafeInteger(file.size) ? file.size.toLocaleString("zh-CN") + " 字节" : "大小未知";
+        row.append(text("b",file.name),text("span",bytes));
+        if (file.source) row.append(text("small","来源 · " + file.source));
+        list.append(row);
+      }
+      inputs.append(list);
+      root.append(inputs);
+    }
+    if (!total) {
       root.append(text("h3","本版没有执行记录"), text("p",
         "这里仅展示实际执行的命令和输出。模型撰写的实验结论不会作为运行记录。","work-explain"));
-    } else {
+    }
+    function drawRuns(runs, heading, changed) {
       const title = text("div","","row run-label");
       const checks = runs.filter(run=>["check","experiment","unavailable"].includes(run.kind));
       const latest = checks[checks.length-1];
       const status = !latest ? "仅有普通命令" : latest.kind === "unavailable" ? "未能启动" :
         latest.kind === "experiment" ? latest.verified ? "实验正常结束" : "实验未正常结束" :
         latest.verified ? "验证命令成功" : "验证命令未通过";
-      title.append(text("h3","执行记录 · " + runs.length),
-        text("span", task.files_changed ? "原版记录" : status,
-          latest?.verified && !task.files_changed ? "task-label complete" : "task-label blocked"));
+      title.append(text("h3",heading + " · " + runs.length),
+        text("span", changed ? "原版记录" : status,
+          latest?.verified && !changed ? "task-label complete" : "task-label blocked"));
       root.append(title, text("p","记录对应生成当时的文件，手动编辑后需重新运行。退出码 0 表示命令正常结束，请结合原始数据核对结果。","work-explain"));
       runs.forEach((log,i)=>{
         const item = text("details","","run-entry");
         item.open = log === (latest || runs[runs.length-1]);
         const header = text("summary","");
-        const type = names[log.kind] || "命令";
+        const type = log.kind === "experiment" && ["gcc","g++","node"].includes(log.source) ?
+          "隔离实验 · " + log.source : names[log.kind] || "命令";
         const stamp = formatDate(log.at,true);
         const src = log.source === "codex" ? "Codex · " : "";
         header.append(text("b",(i+1)+". "+src+type),text("time",stamp),
           text("span",Number.isInteger(log.exit_code) ? "退出码 "+log.exit_code : "无退出码",
-            "task-label " + (task.files_changed ? "" : log.exit_code === 0 ? "complete" : "blocked")));
+            "task-label " + (changed ? "" : log.exit_code === 0 ? "complete" : "blocked")));
         const stream = text("pre","");
         if (log.command) stream.append(text("code",log.command));
         stream.append(text("span",log.output || (log.kind === "command" ? "普通命令仅保留摘要和退出码。" : "无输出")));
@@ -435,6 +515,8 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
         root.append(item);
       });
     }
+    if (separate) drawRuns(job.runs,"独立实验记录",job.status === "stale");
+    if (runs.length) drawRuns(runs,separate ? "本版文件的执行记录" : "执行记录",task.files_changed);
     if (artifacts.length) {
       root.append(text("h3",task.files_changed ? "当前本机文件" : "本版结果文件","artifacts-title"));
       const list = text("div","","result-links");
@@ -451,7 +533,6 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
     if (changed) bases = task.files.map((_,i)=>i);
     const count = (id,total) => { $(id).textContent = total; $(id).hidden = total === 0; };
     count("fileTotal",task.files.length);
-    count("runCount",task.runs?.length || 0);
     count("materialCount",task.materials.length + (task.personal?.length || 0));
     $("outputHeading").textContent = task.finalized && !task.files_changed ? "最终清单" : "本版文件";
     $("deliveryHint").textContent = task.finalized && !task.files_changed ?
@@ -475,10 +556,12 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
     const model = $("taskAI");
     model.hidden = !editable;
     model.disabled = disabled;
-    const prefix = t.ai_override ? "本题模型" : "默认模型";
-    model.querySelector("span").textContent = prefix + " · " + (ai.label || engines[ai.engine] || "选择引擎");
-    model.title = "选择本题模型和推理强度 · " + (ai.error || ai.label || engines[ai.engine]);
-    model.classList.toggle("custom",!!t.ai_override);
+    const routed = read().board.smart_routing && read().board.engine !== "off";
+    const prefix = t.ai_override ? "本题模型" : routed ? "智能路由" : "默认模型";
+    const label = ai.engine === "api" && ai.label ? "兼容 API · " + ai.label : ai.label;
+    model.querySelector("span").textContent = prefix + " · " + (label || engines[ai.engine] || "选择引擎");
+    model.title = [ai.reason,"选择本题模型和推理强度",ai.error || ai.label || engines[ai.engine]].filter(Boolean).join(" · ");
+    model.classList.toggle("custom",!!t.ai_override || !!routed);
     const policy = $("coursePolicy");
     policy.disabled = disabled;
     policy.querySelector("span").textContent = "课程策略 · " + choices[mode];
@@ -510,5 +593,5 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
       $(id).removeAttribute("title");
     }
   }
-  return { render, controls, policies, reset, error, baseFiles:()=>bases.slice() };
+  return { render, controls, policies, reset, error, promptJob, baseFiles:()=>bases.slice() };
 }

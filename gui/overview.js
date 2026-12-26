@@ -268,7 +268,7 @@ const overview = (() => {
       ui("manageHint").textContent = "已选 " + checked + " 项 · 生成后保存在本机";
       ui("manageApply").disabled = !checked;
     };
-    body.append(el("p","仅列出当前筛选范围内待生成的作业。按每项的模型设置发送任务、附件内容、相关课件和选填的署名，可能产生费用。含个人材料的作业须单独生成。"));
+    body.append(el("p","仅列出当前筛选范围内待生成且没有排队或中断记录的作业。按每项的模型设置发送任务、附件内容、相关课件和选填的署名，可能产生费用。含个人材料的作业须单独生成。"));
     for (const t of tasks) {
       const row = el("label",undefined,"check-line"), box = el("input"), text = el("span");
       box.type = "checkbox";
@@ -278,7 +278,9 @@ const overview = (() => {
       box.disabled = !!reason;
       box.checked = !box.disabled;
       box.onchange = update;
-      text.append(el("b",t.title),el("small",t.course + " · " + (t.effective_ai.label || model)),
+      const vision = t.has_images && !reason ? {native:"发送筛选后的图片",ocr:"发送 OCR 识别文字"}[t.effective_ai.vision] : "";
+      const engine = t.effective_ai.engine === "api" ? "兼容 API · " : "";
+      text.append(el("b",t.title),el("small",[t.course,engine + (t.effective_ai.label || model),vision].filter(Boolean).join(" · ")),
         el("small",reason || (t.materials.length ? t.materials.map(name => name.split(/[\\/]/).pop()).join("、") : "无附件")));
       row.append(box,text);
       body.append(row);

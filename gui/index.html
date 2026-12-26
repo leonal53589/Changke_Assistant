@@ -126,6 +126,10 @@
           <div class="row"><h1>我的作业</h1><span id="taskMode" hidden>已开启直接提交</span></div>
           <p id="taskProgress" role="status"></p>
         </div>
+        <button id="queueOpen" class="btn-secondary" aria-controls="queueDialog" aria-haspopup="dialog" title="查看任务队列和中断记录">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M4 5h1m4 0h11M4 12h1m4 0h11M4 19h1m4 0h11"/></svg>
+          队列<span id="queueCount" hidden></span>
+        </button>
         <button id="modelInfo" aria-controls="modelHelp" aria-haspopup="dialog">
           <i></i><span>生成引擎</span><svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
         </button>
@@ -205,6 +209,7 @@
                 <span id="platformStatus"></span><button id="platformOpen" class="btn-sm">畅课原页 ↗</button>
                 <button id="checkReceipt" class="btn-sm">查询提交记录</button><button id="historyOpen" class="btn-sm" hidden>历史版本</button>
               </div>
+              <div id="jobStatus" hidden></div>
               <div id="fileChange" class="task-notice blocked" role="status" hidden></div>
               <div id="lastFailure" class="task-notice" hidden></div>
               <div id="taskMessage" class="task-notice" hidden></div>
@@ -256,6 +261,7 @@
               <div class="task-buttons">
                 <p id="actionHint"></p>
                 <button id="taskEdit" class="btn-secondary" aria-controls="taskFeedback">继续修改</button>
+                <button id="enqueueTask" class="btn-secondary" title="加入队列，按顺序自动生成" hidden>加入队列</button>
                 <button id="taskGenerate" class="btn-primary">重新生成</button>
                 <button id="reviewFiles" class="btn-primary" hidden>整理交付文件</button>
                 <button id="goSubmit" class="btn-primary" hidden>去畅课提交 ↗</button>
@@ -359,7 +365,7 @@
           <label><input type="radio" name="engine" value="codex"><span>Codex CLI</span></label>
           <label><input type="radio" name="engine" value="deepseek"><span>DeepSeek API</span></label>
           <label><input type="radio" name="engine" value="gemini"><span>Gemini CLI</span></label>
-          <label><input type="radio" name="engine" value="api" title="设置 CHANGKE_AI_MODEL、CHANGKE_AI_BASE_URL 和可选的 CHANGKE_AI_KEY 后重启应用"><span>兼容 API</span></label>
+          <label><input type="radio" name="engine" value="api" title="设置 CHANGKE_AI_BASE_URL 和所需的 CHANGKE_AI_KEY 后重启应用，可在这里指定模型"><span>兼容 API</span></label>
           <label><input type="radio" name="engine" value="off"><span>仅同步资料</span></label>
         </div>
       </fieldset>
@@ -382,7 +388,7 @@
         </div>
         <section id="codexSettings" hidden aria-label="模型与推理设置">
           <div class="model-fields">
-            <label>模型<select id="codexModel"></select></label>
+            <label>模型<select id="codexModel"></select><input id="apiModel" aria-label="兼容 API 模型" type="text" autocomplete="off" spellcheck="false" hidden></label>
             <label>推理强度<select id="codexEffort"></select></label>
           </div>
           <p id="codexModelsNote" hidden></p>
@@ -405,13 +411,61 @@
         </div>
         <div id="courseRows" class="scroll" hidden></div>
       </section>
+      <section id="workflowSettings" aria-label="生成选项">
+        <details id="routingPanel">
+          <summary>智能路由<span id="routingStatus"></span></summary>
+          <p>默认全程使用同一个模型。开启后，每题按所需能力从下列引擎中选一次，作业资料只发送给选中的引擎。本题手动指定的模型优先。</p>
+          <label class="auto-switch"><input id="smartRouting" type="checkbox" role="switch">按任务选择引擎</label>
+          <div id="routeEngines" class="flow-options" hidden>
+            <label><input type="checkbox" value="codex">Codex CLI</label>
+            <label><input type="checkbox" value="gemini">Gemini CLI</label>
+            <label><input type="checkbox" value="deepseek">DeepSeek API</label>
+            <label><input type="checkbox" value="api">兼容 API</label>
+          </div>
+          <div class="row"><span id="routeNote"></span><button id="saveRouting" class="btn-primary btn-sm">保存路由</button></div>
+        </details>
+        <details id="visionPanel">
+          <summary>图片与扫描件<span id="visionStatus"></span></summary>
+          <p>勾选后，使用对应引擎时会将筛选后的图片发送给模型，请先核对隐私和模型能力。Codex CLI 按原有方式读取图片。</p>
+          <div class="flow-options">
+            <label><input id="visionGemini" type="checkbox">Gemini CLI 读图</label>
+            <label><input id="visionApi" type="checkbox">兼容 API 读图</label>
+          </div>
+          <label><input id="visionOcr" type="checkbox">本地文字识别（OCR）</label>
+          <p>文字模型可通过本机安装的 Tesseract 提取图片文字，识别结果会发送给模型。图表、公式建议在「补充说明」中手动转录。</p>
+          <div class="row"><button id="saveVision" class="btn-primary btn-sm">保存读图设置</button></div>
+        </details>
+        <details id="labPanel">
+          <summary>隔离实验与自动修复<span id="labStatus"></span></summary>
+          <p>普通生成无需容器。要让助手为 Gemini、DeepSeek 或兼容 API 运行实验，请准备本地 Docker 镜像，Linux 也支持 Podman。镜像需含 Python 3 和项目所需的依赖、Node.js 或编译器。助手不会自动下载镜像。</p>
+          <div class="model-fields">
+            <label>本地镜像名（留空关闭）<input id="labImage" type="text" placeholder="python:3.12-slim" spellcheck="false" autocomplete="off"></label>
+            <label>实验失败后自动修复<select id="labRepairs">
+              <option value="0">不自动修复</option><option value="1">最多 1 次</option><option value="2">最多 2 次</option>
+            </select></label>
+          </div>
+          <p>修复次数也适用于 Codex CLI 的独立工作区，无需配置镜像。自动修复会把错误日志发给本题模型，可能增加费用。实验数据与运行结果可在「执行记录」查看。</p>
+          <div class="row"><span id="labNote"></span><button id="saveLab" class="btn-primary btn-sm">保存实验设置</button></div>
+        </details>
+      </section>
       <div class="engine-note">
-        <p>仅生成实验报告时，自动启用「高分实验报告」Skill。</p>
+        <p>按任务阶段加载所需 Skill，撰写实验报告时启用「高分实验报告」。</p>
         <p>生成时会把作业资料和补充要求发送给所选引擎，测试连接只发送一道固定小题。两者均消耗额度。</p>
       </div>
     </div>
   </dialog>
   <div id="toast" role="status"></div>
+  <dialog id="queueDialog" class="shell" aria-labelledby="queueTitle">
+    <div class="row shell-title">
+      <div><h2 id="queueTitle">任务队列</h2><small id="queueStats" role="status"></small></div>
+      <button class="btn-sm" data-close aria-label="关闭队列">×</button>
+    </div>
+    <div class="scroll shell-body" id="queueRows"></div>
+    <div class="row shell-footer">
+      <span id="queueHint" role="status"></span>
+      <button class="btn-secondary" data-close>关闭</button>
+    </div>
+  </dialog>
   <dialog id="workDialog" class="shell" aria-labelledby="workTitle">
     <div class="row shell-title">
       <div><h2 id="workTitle"></h2><small id="workTarget"></small></div>
@@ -711,6 +765,7 @@
   </script>
   <script src="overview.js"></script>
   <script src="workspace.js"></script>
+  <script src="flow.js"></script>
   <script src="tasks.js"></script>
 </body>
 </html>

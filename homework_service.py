@@ -9,6 +9,7 @@ import homework_engines
 import homework_evidence
 import homework_gemini
 import homework_models
+import homework_lab
 import homework_preferences as preferences
 import homework_workspace as workspace
 from config import DEFAULT_DOWNLOAD_DIR
@@ -17,10 +18,11 @@ from homework_workflow import HomeworkWorkflow, message, validate_selection, val
 
 
 _SYNC = {"sync", "prepare", "auto_on", "auto_generate_on"}
-_SINGLE = {"generate", "generate_text", "revise"}
+_SINGLE = {"generate", "generate_text", "revise", "resume", "reuse", "enqueue"}
 _LOCAL = workspace.ACTIONS | {"course_policy", "task_ai"}
 _GENERATE = _SINGLE | {"prepare", "prepare_selected", "auto_generate_on"}
-_ACTIONS = _SYNC | _GENERATE | _LOCAL | {
+_ACTIONS = _SYNC | _GENERATE | _LOCAL | preferences.CONFIG | {
+    "api_settings", "dequeue",
     "detect", "engine_codex", "engine_api", "engine_off", "auto_generate_off",
     "auto_off", "submit", "cancel", "codex_settings", "test_engine",
     "engine_deepseek", "engine_gemini", "deepseek_settings", "gemini_settings", "reconcile", "restore",
@@ -33,6 +35,9 @@ class HomeworkService:
         lms = HomeworkLMS(deepcopy(session))
         self.workflow = HomeworkWorkflow(lms, account, directory, live=live, progress=self._progress,
                                          cancel=threading.Event(), queue=self._queue)
+        self.workflow.jobs.recover()
+        self._manual_group = "desktop-" + self.workflow.group
+        self._accept_queue = False
         self._lock = threading.Lock()
         self._closed = threading.Event()
         self._worker = None
@@ -124,57 +129,7 @@ class HomeworkService:
             self._closed.wait(15 * 60)
 
     def _settings(self, data):
-        try:
-            api_model = homework_ai.ai_model()
-        except ValueError:
-            api_model = ""
-        codex_ready, codex_status, models, note = self._codex
-        chosen = effort = ""
-        valid = False
-        try:
-            chosen, effort = homework_models.settings(data)
-            if codex_ready:
-                homework_models.validate(chosen, effort, models)
-                valid = True
-        except ValueError as exc:
-            # Keep the login (and settings controls) available, but never silently
-            # switch a stored choice to a different model after a catalog change.
-            note = f"{exc} 请重新选择模型和推理强度。 {note}".strip()
-        # An environment variable selects a provider, never consent for a new account.
-        legacy_api = bool(api_model) and "engine" not in data
-        engine = data.get("engine", "api" if legacy_api else "codex")
-        if engine not in (*homework_engines.ENGINES, "off"):
-            engine = "off"
-        model = ""
-        if engine == "codex" and valid:
-            model = homework_codex.label(chosen, effort)
-        elif engine == "api":
-            model = api_model
-        extra = {}
-        try:
-            has_key = bool(homework_deepseek.key(self.workflow.deepseek_key))
-            key_note = "密钥已配置" if has_key else "请填写 API Key"
-        except ValueError as exc:
-            has_key, key_note = False, str(exc)
-        for provider, (ready, status) in (("deepseek", (has_key, key_note)), ("gemini", self._gemini)):
-            choices, info = homework_engines.catalog(provider)
-            try:
-                m, level = homework_engines.settings(provider, data)
-                if engine == provider and ready:
-                    model = homework_engines.label(provider, m, level)
-            except ValueError as exc:
-                m, level = data.get(provider + "_model", ""), data.get(provider + "_effort", "")
-                info = f"{exc} 请重新选择模型和推理强度。"
-            extra.update({provider + "_" + k: v for k, v in dict(
-                ready=ready, status=status, model=m, effort=level,
-                models=deepcopy(choices), models_note=info).items()})
-        return dict(engine=engine, ai_ready=bool(model), model=model, api_model=api_model,
-                    api_ready=bool(api_model), codex_ready=codex_ready, codex_status=codex_status,
-                    codex_model=chosen, codex_effort=effort,
-                    codex_models=deepcopy(models), codex_models_note=note,
-                    auto_generate=engine != "off" and data.get("auto_generate") is True,
-                    course_policies=data.get("course_policies", {}),
-                    test_result=self._test_result, **extra)
+        return _provider_settings(data, self._codex, self._gemini, self.workflow.deepseek_key, self._test_result)
 
     def state(self):
         with self._lock:
@@ -198,7 +153,12 @@ class HomeworkService:
                     task.update(status="uncertain", message="上次提交未能确认，请在畅课核对。")
             task_id, index, total = self._current
             stopping = self._can_cancel and self.workflow.cancel.is_set()
-            return dict(tasks=tasks, updates=data.get("updates", []), busy=self._busy,
+            jobs = self.workflow.jobs.public(data["tasks"])
+            for job in jobs:
+                if data["tasks"][job["id"]]["files_changed"]:
+                    job["can_reuse"] = False
+            return dict(accept_queue=not self._busy or (self._accept_queue and not stopping),
+                        tasks=tasks, jobs=jobs, updates=data.get("updates", []), busy=self._busy,
                         error=self._error, root=str(self.workflow.root),
                         last_sync=data["last_sync"], auto=data["auto"], live=self.workflow.live,
                         can_cancel=self._can_cancel and not stopping, running_id=task_id,
@@ -216,7 +176,8 @@ class HomeworkService:
                     return {"success": False, "error": "当前没有可停止的生成任务。"}
                 self.workflow.cancel.set()
                 return {"success": True}
-            if self._busy:
+            if self._busy and (action not in ("enqueue", "dequeue") or not self._accept_queue
+                               or self.workflow.cancel.is_set()):
                 return {"success": False, "error": "正在处理作业，请稍后再试。"}
             data = self.workflow.read()
             if action == "prepare_selected":
@@ -228,6 +189,31 @@ class HomeworkService:
             elif (not isinstance(task_id, str) or not isinstance(version, str)
                   or not isinstance(feedback, workspace.WorkspaceImport if action == "import_files" else str)):
                 return {"success": False, "error": "无效的任务参数。"}
+            if action in preferences.CONFIG or action in ("enqueue", "dequeue", "resume", "reuse"):
+                try:
+                    if action in preferences.CONFIG:
+                        preferences.configure(action, feedback)
+                    else:
+                        task = data["tasks"].get(task_id)
+                        if not task or not version or version != task["version"]:
+                            raise ValueError("作业版本已变化，请刷新后再试。")
+                        if action == "dequeue":
+                            if self._current[0] == task_id:
+                                raise ValueError("当前作业正在处理，请使用停止生成。")
+                            self.workflow.jobs.dequeue(task_id, version)
+                            return {"success": True}
+                        if action == "enqueue":
+                            validate_selection({task_id: version}, data["tasks"])
+                            if self._current[0] == task_id:
+                                raise ValueError("此作业已经在处理。")
+                            profile = self.workflow._profile(task, data.get("engine"), data)
+                            self.workflow.jobs.enqueue(task, profile, group=self._manual_group)
+                            if self._busy:
+                                return {"success": True}
+                        else:
+                            self.workflow.jobs.open(task, reuse=action == "reuse")
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"success": False, "error": message(exc)}
             if action == "submit":
                 try:
                     validate_submission(self.workflow.live, data["tasks"].get(task_id), version)
@@ -254,17 +240,24 @@ class HomeworkService:
                 # For this RPC the two string arguments are the model and reasoning effort.
                 try:
                     provider = action.removesuffix("_settings")
-                    if provider == "codex":
+                    if provider == "api":
+                        task_id, version = preferences.api_choice(task_id, version)
+                    elif provider == "codex":
                         task_id, version = homework_models.validate(task_id, version, settings["codex_models"])
                     else:
                         task_id, version = homework_engines.validate(provider, task_id, version)
                 except ValueError as exc:
                     return {"success": False, "error": message(exc)}
-            if action in _SINGLE or action == "prepare_selected":
+            if action in ("resume", "reuse", "enqueue"):
+                pass  # Readiness is checked against the pinned provider under the writer lock.
+            elif action in _SINGLE or action == "prepare_selected":
                 for key in (task_id if action == "prepare_selected" else [task_id]):
                     profile = preferences.effective(data["tasks"].get(key, {}), settings)
                     if not profile["ready"]:
                         return {"success": False, "error": profile["error"]}
+            elif action in _GENERATE and settings["smart_routing"] and engine != "off":
+                if not settings["route_ready"]:
+                    return {"success": False, "error": "允许使用的引擎均未就绪，请检查智能路由设置。"}
             elif action in _GENERATE | {"test_engine"} and not settings["ai_ready"]:
                 reason = {"off": "请先选择生成引擎。", "api": "请先检查 API 地址和模型配置。",
                           "codex": settings["codex_models_note"] if settings["codex_ready"] else settings["codex_status"]}
@@ -278,10 +271,12 @@ class HomeworkService:
             # were no explicit course settings when the user requested this sync.
             prepare = action in _GENERATE
             if action in {"sync", "auto_on"} and engine != "off":
-                has_engine = settings["ai_ready"] or any(t.get("ai_override") for t in data["tasks"].values())
+                has_engine = (settings["route_ready"] if settings["smart_routing"] else settings["ai_ready"])
+                has_engine = has_engine or any(t.get("ai_override") for t in data["tasks"].values())
                 enabled = settings["auto_generate"] or "auto" in settings["course_policies"].values()
                 prepare = bool(has_engine and enabled)
             policy_sync = prepare and action in _SYNC - {"prepare"}
+            self._accept_queue = prepare
             self._can_cancel = prepare or (
                 action == "test_engine" and engine in ("gemini", "codex"))
             self.workflow.cancel.clear()
@@ -313,19 +308,122 @@ class HomeworkService:
                     self._test_result = result
             elif action.endswith("_settings"):
                 self.workflow.run(action, task_id, version)
-            elif action in _SINGLE | _LOCAL | {"submit", "reconcile", "restore", "prepare_selected"}:
+            elif action == "enqueue":
+                pass  # The queue worker below claims the persisted item.
+            elif action in _SINGLE | _LOCAL | preferences.CONFIG | {"submit", "reconcile", "restore", "prepare_selected"}:
                 self.workflow.run(action, task_id, version, feedback, engine=engine)
             else:
                 if action not in ("prepare", "sync"):
                     self.workflow.run(action, engine=engine)
                 if action in _SYNC and not self._closed.is_set():
                     self.workflow.run("auto_sync" if policy_sync else "sync", prepare=prepare, engine=engine)
+            if prepare:
+                self._drain()
         except Exception as exc:
             with self._lock:
                 self._error = message(exc)
         finally:
             with self._lock:
-                self._busy = self._can_cancel = False
+                if self._accept_queue:
+                    try:
+                        self.workflow.jobs.pause(self._manual_group)
+                    except Exception as exc:
+                        self._error = message(exc)
+                self._busy = self._can_cancel = self._accept_queue = False
                 self._status = ""
                 self._current = ("", 0, 0)
                 self._worker = None
+
+    def _drain(self):
+        """Only consume requests explicitly queued for this session, in insertion order."""
+        index = 0
+        while True:
+            with self._lock:
+                if self.workflow.cancel.is_set() or self._closed.is_set():
+                    return
+                waiting = [r for r in self.workflow.jobs.read().values()
+                           if r["group"] == self._manual_group and r["status"] == "queued"]
+                if not waiting:
+                    self._accept_queue = False
+                    return
+                index += 1
+                row = waiting[0]
+                self._current = row["id"], index, index + len(waiting) - 1
+            self.workflow.run("queued", row["id"], row["version"], engine="off")
+
+
+def _provider_settings(data, codex, gemini, deepseek_key=None, test_result=""):
+    """Resolve local choices without invoking any inference service."""
+    try:
+        env_model, _ = preferences.api_choice(homework_ai.ai_model())
+        api_available = bool(env_model or homework_ai._endpoint())
+        custom, level = preferences.api_choice(data.get("api_model", ""), data.get("api_effort", ""))
+    except ValueError:
+        api_available, env_model, custom, level = False, "", "", ""
+    api_model = custom or env_model
+    api_ready = bool(api_model and api_available)
+    lab = homework_lab.lab_capabilities(image=data.get("lab_image"))
+    lab.update(note=lab["error"] or "仅使用本机已有镜像。实验前仍需检查容器服务和工具。",
+               repairs=data.get("repairs", 0))
+    codex_ready, codex_status, models, note = codex
+    chosen = effort = ""
+    valid = False
+    try:
+        chosen, effort = homework_models.settings(data)
+        if codex_ready:
+            homework_models.validate(chosen, effort, models)
+            valid = True
+    except ValueError as exc:
+        # Keep the login (and settings controls) available, but never silently
+        # switch a stored choice to a different model after a catalog change.
+        note = f"{exc} 请重新选择模型和推理强度。 {note}".strip()
+    # An environment variable selects a provider, never consent for a new account.
+    legacy_api = api_ready and "engine" not in data
+    engine = data.get("engine", "api" if legacy_api else "codex")
+    if engine not in (*homework_engines.ENGINES, "off"):
+        engine = "off"
+    model = ""
+    if engine == "codex" and valid:
+        model = homework_codex.label(chosen, effort)
+    elif engine == "api" and api_ready:
+        model = " · ".join(filter(None, (api_model, level)))
+    api_effort = level
+    extra = {}
+    try:
+        has_key = bool(homework_deepseek.key(deepseek_key))
+        key_note = "密钥已配置" if has_key else "请填写 API Key"
+    except ValueError as exc:
+        has_key, key_note = False, str(exc)
+    for provider, (ready, status) in (("deepseek", (has_key, key_note)), ("gemini", gemini)):
+        choices, info = homework_engines.catalog(provider)
+        try:
+            m, level = homework_engines.settings(provider, data)
+            if engine == provider and ready:
+                model = homework_engines.label(provider, m, level)
+        except ValueError as exc:
+            m, level = data.get(provider + "_model", ""), data.get(provider + "_effort", "")
+            info = f"{exc} 请重新选择模型和推理强度。"
+        extra.update({provider + "_" + k: v for k, v in dict(
+            ready=ready, status=status, model=m, effort=level,
+            models=deepcopy(choices), models_note=info).items()})
+    settings = dict(engine=engine, ai_ready=bool(model), model=model, api_model=api_model,
+                api_ready=api_ready, api_available=api_available, api_custom_model=custom,
+                api_effort=api_effort, api_env_model=env_model, lab=lab,
+                vision=preferences.visual_settings(data), smart_routing=data.get("smart_routing", False),
+                route_engines=data.get("route_engines", []), codex_ready=codex_ready, codex_status=codex_status, codex_valid=valid,
+                codex_model=chosen, codex_effort=effort,
+                codex_models=deepcopy(models), codex_models_note=note,
+                auto_generate=engine != "off" and data.get("auto_generate") is True,
+                course_policies=data.get("course_policies", {}),
+                test_result=test_result, **extra)
+    settings["route_ready"] = bool(preferences.routes(settings))
+    return settings
+
+
+def cli_routing(data):
+    """Detect only CLI tools selected by account routing or per-assignment overrides."""
+    providers = set(data.get("route_engines", []))
+    providers.update(t["ai_override"]["engine"] for t in data["tasks"].values() if t.get("ai_override"))
+    codex = HomeworkService._detect() if "codex" in providers else (False, "未选用", [], "")
+    gemini = homework_gemini.detect() if "gemini" in providers else (False, "未选用")
+    return lambda current: _provider_settings(current, codex, gemini)

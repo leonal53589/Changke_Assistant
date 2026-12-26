@@ -345,3 +345,152 @@ class WorkbenchUI(unittest.TestCase):
             self.assertFalse(page.evaluate('calls.some(c => c[0] === "submit")'))
             self.assertFalse(errors)
             browser.close()
+
+    def test_queue_recovery_and_optional_capabilities(self):
+        from playwright.sync_api import sync_playwright
+
+        task = dict(id="1-1", course="数据分析", title="样本分布实验", due_at="2027-01-02 20:00",
+                    version="v1", kind="homework", description="根据采样结果绘制直方图。",
+                    status="ready", message="", folder="work", preview="", checks=[], materials=[], files=[],
+                    effective_ai=dict(engine="gemini", ready=True, label="Gemini · model-a", vision="text"))
+        tasks = [task, dict(task, id="1-2", title="读图与分析", has_images=True),
+                 dict(task, id="1-3", title="含个人材料", personal=["个人材料/id/样本.csv"])]
+        enrich(tasks, parse_due("2027-01-01 09:00"))
+        fixture = dict(tasks=tasks, today="2027-01-01", engine="gemini", ai_ready=True, busy=True,
+                       gemini_ready=True, gemini_model="model-a", gemini_models=[dict(id="model-a")],
+                       api_ready=False, api_available=True, live=True, running_id="1-2", accept_queue=True,
+                       smart_routing=False, route_engines=[], vision={}, jobs=[])
+        mock = """
+        window.calls = [];
+        window.pywebview = {api:{
+          get_initial_state: async () => ({is_logged_in:true, user_name:"示例",
+            courses:[{course_id:1, name:"数据分析", semester:"第一学期"}]}),
+          homework_state: async () => JSON.parse(JSON.stringify(data)),
+          homework_action: async (action,id,version,feedback) => {
+            calls.push([action,id,version,feedback]);
+            if (action === "enqueue") data.jobs = [{id,status:"queued",stage:"等待开始",label:"Gemini · model-a"}];
+            if (action === "dequeue") data.jobs = [];
+            if (action === "engine_api") {data.engine = "api"; data.ai_ready = false}
+            if (action === "api_settings") Object.assign(data, {api_ready:true,ai_ready:true,
+                api_custom_model:id,api_model:id,api_effort:version});
+            if (action === "routing") {
+              const opts = JSON.parse(feedback);
+              data.smart_routing = opts.enabled;
+              data.route_engines = opts.engines;
+              // The default provider may be unavailable while a permitted one is ready.
+              data.engine = "codex";
+              data.ai_ready = false;
+              data.route_ready = opts.engines.includes("gemini");
+            }
+            if (action === "vision") {
+              data.vision = JSON.parse(feedback);
+              data.tasks[1].effective_ai.vision = data.vision.gemini ? "native" : "text";
+            }
+            if (action === "lab_config") {
+              const opts = JSON.parse(feedback);
+              data.lab = {...opts, enabled:!!opts.image, ready:!!opts.image};
+            }
+            return {success:true};
+          }
+        }};
+        """
+        with sync_playwright() as pw:
+            chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("msedge")
+            browser = pw.chromium.launch(executable_path=chrome, headless=True)
+            page = browser.new_page(offline=True, viewport=dict(width=960, height=620))
+            page.set_default_timeout(4000)
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.add_init_script("window.data=" + json.dumps(fixture) + ";" + mock)
+            page.goto((Path(__file__).resolve().parents[1] / "gui/index.html").as_uri())
+            page.wait_for_selector("#agendaRows .agenda-item")
+            page.locator(".agenda-item").first.click()
+            self.assertTrue(page.is_disabled("#taskGenerate"))
+            page.click("#enqueueTask")
+            self.assertEqual(page.evaluate("calls.at(-1)"), ["enqueue", "1-1", "v1", ""])
+            self.assertEqual(page.inner_text("#queueCount"), "1")
+            self.assertTrue(page.is_hidden("#enqueueTask"))
+            page.click("#queueOpen")
+            self.assertIn("排队中", page.inner_text("#queueRows"))
+            page.click('#queueRows button:has-text("移出队列")')
+            page.click("#workApply")
+            self.assertEqual(page.evaluate("calls.at(-1)"), ["dequeue", "1-1", "v1", ""])
+            page.locator(".task-row").last.click()
+            self.assertTrue(page.is_hidden("#enqueueTask"))
+
+            # Reconnect with a persisted run whose report stage didn't finish.
+            page.evaluate("""() => {
+              homework.disconnect();
+              data.busy = false;
+              data.running_id = "";
+              data.jobs = [{id:"1-1",status:"paused",stage:"撰写报告",attempt:2,resumable:true,can_reuse:true,
+                engine:"api",label:"model-original",message:"<img onerror=x>",inputs:[{source:"压缩包",size:120,name:"a.csv"}],
+                runs:[{kind:"experiment",output:"mean=2.5",exit_code:0,verified:true}]}];
+              homework.connect(true)
+            }""")
+            page.wait_for_selector("#agendaRows .agenda-item")
+            page.locator(".agenda-item").first.click()
+            self.assertIn("撰写报告", page.inner_text("#jobStatus"))
+            self.assertFalse(page.locator("#jobStatus img").count())
+            page.click("[data-section=runs]")
+            self.assertIn("120 字节", page.inner_text(".lab-inputs"))
+            self.assertIn("mean=2.5", page.inner_text("#taskRuns"))
+            page.click('#jobStatus button:has-text("复用实验结果")')
+            self.assertIn("兼容 API · model-original", page.inner_text("#workBody"))
+            page.fill("#workBody textarea", "说明误差")
+            page.click("#workApply")
+            self.assertEqual(page.evaluate("calls.at(-1)"), ["reuse", "1-1", "v1", "说明误差"])
+            page.click("#queueOpen")
+            page.click('#queueRows button:has-text("从断点继续")')
+            self.assertIn("可能产生费用", page.inner_text("#workHint"))
+            page.click("#workApply")
+            self.assertEqual(page.evaluate("calls.at(-1)"), ["resume", "1-1", "v1", ""])
+            page.locator(".task-row").nth(1).click()
+            self.assertTrue(page.is_disabled("#taskGenerate"))
+            page.click("#engineOpen")
+            page.click("#routingPanel summary")
+            self.assertFalse(page.is_checked("#smartRouting"))
+            page.check("#smartRouting")
+            self.assertTrue(page.is_disabled("#saveRouting"))
+            page.check("#routeEngines input[value=gemini]")
+            page.click("#saveRouting")
+            self.assertEqual(page.evaluate("JSON.parse(calls.at(-1)[3])"), dict(enabled=True, engines=["gemini"]))
+            self.assertTrue(page.is_enabled("#autoGenerate"))
+            self.assertTrue(page.is_disabled("#engineTest"))
+            page.click("#visionPanel summary")
+            page.check("#visionGemini")
+            page.check("#visionOcr")
+            page.click("#saveVision")
+            self.assertEqual(page.evaluate("data.vision"), dict(gemini=True, api=False, ocr=True))
+            page.click("#labPanel summary")
+            page.select_option("#labRepairs", "1")
+            page.click("#saveLab")
+            self.assertEqual(page.evaluate("JSON.parse(calls.at(-1)[3])"), dict(image="", repairs=1))
+            page.fill("#labImage", "python:3.12-slim")
+            page.select_option("#labRepairs", "2")
+            page.click("#saveLab")
+            self.assertEqual(page.evaluate("JSON.parse(calls.at(-1)[3])"), dict(image="python:3.12-slim", repairs=2))
+            page.click("input[value=api][name=engine]")
+            page.fill("#apiModel", "model-b")
+            page.select_option("#codexEffort", "xhigh")
+            page.click("#codexSave")
+            self.assertEqual(page.evaluate("calls.at(-1)"), ["api_settings", "model-b", "xhigh", ""])
+            page.click("#engineClose")
+            self.assertTrue(page.is_enabled("#taskGenerate"))
+            page.click("#taskAI")
+            page.select_option("#overrideEngine", "api")
+            page.fill("#overrideApiModel", "model-c")
+            page.select_option("#overrideEffort", "low")
+            page.click("#workApply")
+            self.assertEqual(page.evaluate("JSON.parse(calls.at(-1)[3])"), dict(engine="api", model="model-c", effort="low"))
+            page.click("#taskEdit")
+            page.check("#confirmTranscript")
+            self.assertTrue(page.is_disabled("#taskGenerate"))
+            page.fill("#taskFeedback", "题图给出三个数字")
+            page.click("#taskGenerate")
+            self.assertEqual(page.evaluate("calls.at(-1)"), ["generate_text", "1-2", "v1", "题图给出三个数字"])
+            self.assertTrue(page.evaluate("""['#taskBoard .page-heading','.task-buttons','#taskContent'].every(
+                selector=>{const el=document.querySelector(selector);return el.scrollWidth<=el.clientWidth})"""))
+            self.assertFalse(page.evaluate('calls.some(c => c[0] === "submit")'))
+            self.assertFalse(errors)
+            browser.close()

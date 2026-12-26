@@ -196,7 +196,7 @@ def _office_xml(source: Path | io.BytesIO, suffix: str) -> str:
         return "\n".join(lines)
 
 
-def _workbook(source: Path | io.BytesIO) -> str:
+def _workbook(source: Path | io.BytesIO, *, sheets=None) -> str:
     """Visible XLSX values only. Do not read macros, links, formulas or their caches."""
     size = source.stat().st_size if isinstance(source, Path) else source.getbuffer().nbytes
     if size > 8 * _MIB:
@@ -265,13 +265,14 @@ def _workbook(source: Path | io.BytesIO) -> str:
             default_hidden = fmt is not None and fmt.get("zeroHeight", "0") not in ("0", "false")
             first = True
             row_number = 0
+            rows = []
             for row in data.iterfind("{*}sheetData/{*}row"):
                 row_number = int(row.get("r", row_number + 1))
                 if not 1 <= row_number <= 1048576:
                     raise _Unavailable("工作表行号异常")
                 invisible = (row.get("hidden", "1" if default_hidden else "0") not in ("0", "false")
                              or float(row.get("ht", "1")) == 0)
-                values, column = [], 0
+                values, column, cells_in_row = [], 0, {}
                 for cell in row.iterfind("{*}c"):
                     cells += 1
                     if cells > 50000:
@@ -309,11 +310,19 @@ def _workbook(source: Path | io.BytesIO) -> str:
                         raise _Unavailable("表格内容过长，请缩小数据范围")
                     if value.strip():
                         values.append(ref + "=" + " ".join(value.split()))
+                        if sheets is not None:
+                            if column in cells_in_row:
+                                raise _Unavailable("表格含重复单元格")
+                            cells_in_row[column] = value
                 if values:
                     if first:
                         lines.append("工作表 · " + sheet.get("name", str(number))[:128])
                         first = False
                     lines.append("\t".join(values))
+                    if sheets is not None:
+                        rows.append(cells_in_row)
+            if rows:
+                sheets.append((sheet.get("name", str(number))[:128], rows))
         return "\n".join(lines)
 
 

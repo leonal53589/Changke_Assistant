@@ -1,4 +1,6 @@
 """Opt-in local Gemini CLI + fake provider. No OAuth or external network."""
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +10,8 @@ from unittest.mock import patch
 
 import homework_engines
 import homework_gemini as gemini
+from homework_vision import checked_images
+from PIL import Image
 
 
 @unittest.skipUnless(os.getenv("CHANGKE_TEST_GEMINI_CLI") == "1", "需要显式启用本机 CLI 离线验证")
@@ -44,3 +48,15 @@ class GeminiContractTest(unittest.TestCase):
                         self.assertIn("平均值 5，极差 6", note)
                         self.assertEqual(requests, [dict(model=row["id"], tools=0, level=level.upper(),
                                                          mime="application/json", task=True, system=True)])
+            requests.clear()
+            images = []
+            for color in ("orange", "blue"):
+                buf = io.BytesIO()
+                Image.new("RGB", (7, 5), color).save(buf, "PNG")
+                images.append(buf.getvalue() + b"hidden")
+            model = gemini.catalog()[0][0]["id"]
+            gemini.ask(system="complete", task={"title": "测量数据分析", "value": "@image-02.png"},
+                       model=model, effort="low", api_key="fake-cli-test-key", images=images)
+            expected = [["image/png", hashlib.sha256(data).hexdigest()] for data in checked_images(images)]
+            self.assertEqual(requests, [dict(model=model, tools=0, level="LOW", mime="application/json",
+                                             task=True, system=True, png=expected)])

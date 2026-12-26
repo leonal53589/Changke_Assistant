@@ -1,5 +1,8 @@
-"""Optional, single-shot Python lab runner. Never run generated code on the host."""
+"""Optional, offline project runner. Never run generated code on the host."""
+from __future__ import annotations
+
 import base64
+from hashlib import sha256
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -13,34 +16,12 @@ import tempfile
 import uuid
 
 from homework_materials import archive_data
+from homework_inputs import DATA, MAX_DATA, MAX_FILES, clean_image, input_origin, prepare_inputs, safe_part
 
 
 _MAX_OUTPUT = 16 * 1024
-_MAX_DATA = 8 * 1024 * 1024
+_MAX_DATA = MAX_DATA
 _DATA = {".csv", ".tsv", ".json", ".txt", ".npy", ".npz", ".xlsx", ".png", ".jpg", ".jpeg"}
-
-# This constant is the -c argument of the interpreter INSIDE the container.
-# No file from the host is mounted. All input travels via stdin.
-_BOOTSTRAP = """
-import base64, json, sys
-task = json.load(sys.stdin)
-for name, data in task["files"].items():
-    with open(name, "xb") as f:
-        f.write(base64.b64decode(data))
-exec(compile(task["source"], "lab.py", "exec"), {"__name__": "__main__", "__file__": "lab.py"})
-"""
-
-
-def input_origin(path: Path) -> tuple[str, str]:
-    """Describe the source without exposing absolute paths or account IDs."""
-    for folder in path.parents:
-        if folder.name == "个人材料":
-            parts = path.relative_to(folder).parts
-            if len(parts) >= 2 and re.fullmatch(r"[0-9a-f]{32}", parts[0]):
-                return "个人材料", "/".join(parts[1:])
-    if path.parent.parent.name == "交付":
-        return "当前版本", path.name
-    return "作业附件", path.name
 
 
 def lab_inputs(materials: list[Path], *, sources=None) -> dict[str, bytes]:
@@ -103,16 +84,180 @@ def lab_inputs(materials: list[Path], *, sources=None) -> dict[str, bytes]:
     return files
 
 
-def _capture(process) -> tuple[int, bytes, bytes]:
-    def read(stream):
-        data = stream.read(_MAX_OUTPUT + 1)
-        if len(data) > _MAX_OUTPUT:
+_COMMANDS = {"python": {".py"}, "node": {".js", ".mjs", ".cjs"},
+             "gcc": {".c"}, "g++": {".cpp", ".cc", ".cxx"}}
+_SOURCE_EXT = set.union(*_COMMANDS.values()) | {".h", ".hpp", ".hh", ".json"}
+_IMAGES = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}
+_OUTPUTS = set(_IMAGES) | {".csv", ".tsv", ".json", ".txt"}
+_MAX_ARTIFACTS = 4 * 1024 * 1024
+_PROJECT_REPLY_LIMIT = 6 * 1024 * 1024
+
+
+def validate_image(image: str) -> str:
+    if not isinstance(image, str):
+        raise ValueError("请填写有效的本地容器镜像名称。")
+    image = image.strip()
+    if image and (len(image) > 255 or not re.fullmatch(
+            r"(?:[a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?/)?(?:[a-z0-9][a-z0-9._-]*/)*"
+            r"[a-z0-9][a-z0-9._-]*(?::[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127})?(?:@sha256:[0-9a-f]{64})?", image)):
+        raise ValueError("请填写有效的本地容器镜像名称。")
+    return image
+
+
+def _runtime():
+    if sys.platform == "win32":
+        # Some Windows versions search the current directory before PATH.
+        # A downloaded lookalike or a .cmd wrapper must never be launched.
+        binary = shutil.which("docker.exe")
+        if (binary and Path(binary).name.lower() == "docker.exe"
+                and Path(binary).parent not in (Path("."), Path.cwd())):
+            return [binary, "--host=npipe:////./pipe/docker_engine"]
+    elif sys.platform == "linux":
+        docker = shutil.which("docker")
+        if docker:
+            return [docker, "--host=unix:///var/run/docker.sock"]
+        podman = shutil.which("podman")
+        if podman:
+            return [podman, "--remote=false"]
+    return []
+
+
+def lab_capabilities(*, image=None):
+    """Local preflight only. An installed daemon or compiler may still be offline."""
+    try:
+        image = validate_image(os.getenv("CHANGKE_LAB_IMAGE", "") if image is None else image)
+    except ValueError as exc:
+        return dict(enabled=False, ready=False, image="", commands=[], error=str(exc))
+    reason = ""
+    if not image:
+        reason = "未配置本地实验镜像。"
+    elif not _runtime():
+        reason = ("请安装并启动 Docker Desktop 的 Linux 容器模式。" if sys.platform == "win32"
+                  else "隔离实验需要 Linux 上的 Docker 或 Podman，或 Windows 上的 Docker Desktop。")
+    return dict(enabled=bool(image), ready=not reason, image=image, commands=list(_COMMANDS) if not reason else [],
+                error=reason)
+
+
+def validate_project(project, files):
+    """Allow structured requests only. Never forward arbitrary command-line arguments."""
+    if (not isinstance(project, dict) or set(project) - {"command", "entry", "files", "outputs"}
+            or not isinstance(project.get("command"), str) or project["command"] not in _COMMANDS):
+        raise ValueError("仅支持 python、node、gcc、g++ 实验。")
+    sources = project.get("files")
+    entry = project.get("entry")
+    if not isinstance(sources, dict) or not 1 <= len(sources) <= 32:
+        raise ValueError("实验工程需要 1 到 32 个源码文件。")
+    if (not isinstance(entry, str) or entry not in sources
+            or Path(entry).suffix.lower() not in _COMMANDS[project["command"]]):
+        raise ValueError("实验入口与指定命令不匹配。")
+    outputs = project.get("outputs", [])
+    if not isinstance(outputs, list) or len(outputs) > 8:
+        raise ValueError("请声明至多 8 个实验输出文件。")
+    used = {name.casefold() for name in files}
+    for name in outputs:
+        if (not safe_part(name) or name.casefold() in used or Path(name).suffix.lower() not in _OUTPUTS):
+            raise ValueError("实验输出需为独立的图片、CSV、TSV、JSON 或 TXT 文件。")
+        used.add(name.casefold())
+    remaining = 256 * 1024
+    for name, content in sources.items():
+        parts = name.split("/") if isinstance(name, str) else []
+        if (not 1 <= len(parts) <= 8 or not all(safe_part(part) for part in parts)
+                or any("/".join(parts[:i]).casefold() in used for i in range(1, len(parts)+1))
+                or any(old.startswith(name.casefold() + "/") for old in used)
+                or Path(name).suffix.lower() not in _SOURCE_EXT
+                or not isinstance(content, str) or "\x00" in content or (name == entry and not content.strip())):
+            raise ValueError("实验源码路径或内容无效，请检查重名、文件类型与入口。")
+        remaining -= len(content.encode("utf-8"))
+        if remaining < 0:
+            raise ValueError("实验源码总大小不能超过 256 KiB。")
+        used.add(name.casefold())
+
+
+# This code is only a -c argument of the interpreter INSIDE a disposable Linux
+# container. All source/data enter via stdin. No workspace directory is mounted.
+_STAGE = """
+import base64, hashlib, json, os, sys
+task = json.load(sys.stdin)
+os.mkdir("experiment")
+os.chdir("experiment")
+for name, data in task["files"].items():
+    with open(name, "xb") as f:
+        f.write(base64.b64decode(data, validate=True))
+    with open(name, "rb") as f:
+        if hashlib.sha256(f.read()).hexdigest() != task["hashes"][name]:
+            sys.exit("实验输入校验失败")
+"""
+_BOOTSTRAP = _STAGE + """
+exec(compile(task["source"], "lab.py", "exec"), {"__name__": "__main__", "__file__": "lab.py"})
+"""
+
+_PROJECT = _STAGE + """
+import stat, subprocess, tempfile
+project = task["project"]
+for name, source in project["files"].items():
+    os.makedirs(os.path.dirname(name) or ".", exist_ok=True)
+    with open(name, "xb") as f:
+        f.write(source.encode("utf-8"))
+cmd, entry = project["command"], project["entry"]
+def invoke(argv):
+    with tempfile.TemporaryFile() as capture:
+        try:
+            result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=capture)
+        except FileNotFoundError:
+            print("镜像内找不到该命令所需的运行环境。", file=sys.stderr)
+            sys.exit(127)
+        capture.seek(0)
+        data = capture.read(16385)
+        if len(data) > 16384:
+            sys.exit("实验日志超过 16 KiB，请精简输出")
+        if result.returncode:
+            sys.stderr.buffer.write(data)
+            sys.exit(result.returncode if result.returncode > 0 else 128 - result.returncode)
+        return data.decode("utf-8", "replace")
+if cmd == "python":
+    script = ('import os,runpy,sys; sys.argv.pop(0); '
+              'sys.path[:0]=[os.path.dirname(os.path.abspath(sys.argv[0])),os.getcwd()]; '
+              'runpy.run_path(sys.argv[0], run_name="__main__")')
+    output = invoke([sys.executable, "-I", "-B", "-u", "-c", script, entry])
+elif cmd == "node":
+    output = invoke(["node", "--", "./" + entry])
+elif cmd in ("gcc", "g++"):
+    suffixes = (".c",) if cmd == "gcc" else (".cpp", ".cc", ".cxx")
+    units = ["./" + n for n in project["files"] if n.lower().endswith(suffixes)]
+    binary = "/lab-bin/app"
+    invoke([cmd, "-std=c17" if cmd == "gcc" else "-std=c++17", "-I.", *units, "-lm", "-o", binary])
+    output = invoke([binary])
+else:
+    sys.exit("unsupported command")
+artifacts = {}
+remaining = 4 * 1024 * 1024
+for name in project.get("outputs", []):
+    try:
+        with os.fdopen(os.open(name, os.O_NONBLOCK | os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
+            info = os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= remaining:
+                sys.exit("实验输出并非常规文件、为空或合计超过 4 MiB")
+            data = f.read(remaining+1)
+            if len(data) != info.st_size:
+                sys.exit("实验输出仍在变化")
+    except OSError:
+        sys.exit("缺少实验输出文件 " + name)
+    artifacts[name] = base64.b64encode(data).decode("ascii")
+    remaining -= len(data)
+print(json.dumps(dict(stdout=output, artifacts=artifacts, inputs=task["hashes"])))
+"""
+
+
+def _capture(process, limit=_MAX_OUTPUT):
+    def read(stream, n):
+        data = stream.read(n + 1)
+        if len(data) > n:
             process.kill()
         return data
 
     with ThreadPoolExecutor(max_workers=2) as readers:
-        stdout = readers.submit(read, process.stdout)
-        stderr = readers.submit(read, process.stderr)
+        stdout = readers.submit(read, process.stdout, limit)
+        stderr = readers.submit(read, process.stderr, _MAX_OUTPUT)
         try:
             code = process.wait(timeout=30)
         except subprocess.TimeoutExpired:
@@ -121,23 +266,66 @@ def _capture(process) -> tuple[int, bytes, bytes]:
         return code, stdout.result(), stderr.result()
 
 
-def run_lab(source: str, files: dict[str, bytes]) -> dict:
-    """Use only a preloaded, trusted local image. Failure leaves the experiment incomplete."""
-    def failure(reason, *, attempted=False, code=None):
-        return {"ok": False, "stdout": "", "error": reason, "attempted": attempted, "exit_code": code}
+def _result(raw, project, hashes):
+    # The container exit code comes exclusively from the process handle.
+    # No field in model output or stdout can claim success or add files.
+    data = json.loads(raw)
+    if (not isinstance(data, dict) or set(data) != {"stdout", "artifacts", "inputs"}
+            or not isinstance(data["stdout"], str) or len(data["stdout"].encode()) > _MAX_OUTPUT
+            or not isinstance(data["artifacts"], dict) or data["inputs"] != hashes
+            or set(data["artifacts"]) != set(project.get("outputs", []))):
+        raise ValueError
+    remaining = _MAX_ARTIFACTS
+    artifacts = {}
+    for name, value in data["artifacts"].items():
+        body = base64.b64decode(value, validate=True)
+        if not 0 < len(body) <= remaining:
+            raise ValueError
+        ext = Path(name).suffix.lower()
+        if ext in _IMAGES:
+            body = clean_image(body, _IMAGES[ext])
+        else:
+            content = body.decode("utf-8-sig")
+            if not content.strip() or "\x00" in content:
+                raise ValueError
+            if ext == ".json":
+                json.loads(content)
+        remaining -= len(body)
+        if remaining < 0:
+            raise ValueError
+        artifacts[name] = body
+    return data["stdout"].strip(), artifacts
 
-    image = os.getenv("CHANGKE_LAB_IMAGE", "").strip()
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/@:-]{0,254}", image):
-        return failure("未配置有效的本地实验镜像")
-    if sys.platform != "linux":
-        return failure("隔离实验暂仅支持 Linux 本机容器")
-    if not source.strip() or len(source.encode()) > 65536:
-        return failure("实验源码为空或超过 64 KiB")
-    engine = shutil.which("docker") or shutil.which("podman")
-    if not engine:
-        return failure("未找到 Docker 或 Podman，未运行实验")
-    docker = Path(engine).name == "docker"
-    prefix = [engine, "--host=unix:///var/run/docker.sock" if docker else "--remote=false"]
+
+def _execute(task, files, image):
+    def failure(reason, *, attempted=False, code=None):
+        return {"ok": False, "stdout": "", "error": reason, "attempted": attempted, "exit_code": code,
+                "artifacts": {}}
+
+    config = lab_capabilities(image=image)
+    if not config["ready"]:
+        return failure(config["error"])
+    project = task.get("project")
+    try:
+        if (not isinstance(files, dict) or len(files) > MAX_FILES
+                or any(not safe_part(n) or Path(n).suffix.lower() not in DATA
+                       or not isinstance(v, bytes) or not v for n, v in files.items())
+                or len({n.casefold() for n in files}) != len(files)
+                or sum(map(len, files.values())) > _MAX_DATA):
+            raise ValueError("实验数据路径、数量或大小不符合要求。")
+        if "project" in task:
+            validate_project(project, files)
+        elif (not isinstance(task["source"], str) or not task["source"].strip()
+              or len(task["source"].encode()) > 65536):
+            raise ValueError("实验源码为空或超过 64 KiB。")
+    except UnicodeError:
+        return failure("实验内容包含无效字符。")
+    except ValueError as exc:
+        return failure(str(exc))
+
+    prefix = _runtime()
+    if not prefix:
+        return failure("未找到本机隔离环境。")
     name = f"changke-lab-{uuid.uuid4().hex}"
     command = prefix + [
         "run", "--rm", "--name", name, "--pull=never", "--network=none", "--read-only",
@@ -148,41 +336,66 @@ def run_lab(source: str, files: dict[str, bytes]) -> dict:
         "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777", "--workdir=/tmp",
         "--env=HOME=/tmp", "--env=OPENBLAS_NUM_THREADS=1", "--env=OMP_NUM_THREADS=1",
     ]
-    if not docker:
+    if prefix[1] == "--remote=false":
         command.extend(["--http-proxy=false", "--image-volume=ignore", "--read-only-tmpfs=false"])
-    command.extend(["-i", "--entrypoint=python3", image, "-I", "-B", "-u", "-c", _BOOTSTRAP])
-    with tempfile.TemporaryDirectory() as config, tempfile.TemporaryFile() as stdin:
-        # Do not inherit remote contexts, credential helpers or Docker proxy settings.
-        env = {k: os.environ[k] for k in ("PATH", "HOME", "XDG_RUNTIME_DIR") if k in os.environ}
-        env["DOCKER_CONFIG"] = config
-        stdin.write(json.dumps({"source": source, "files": {
-            k: base64.b64encode(v).decode("ascii") for k, v in files.items()
-        }}, ensure_ascii=False).encode())
+    if sys.platform == "win32":
+        command.append("--platform=linux")
+    if project and project["command"] in {"gcc", "g++"}:
+        command.append("--tmpfs=/lab-bin:rw,exec,nosuid,nodev,size=16m,mode=1777")
+    command.extend(["-i", "--entrypoint=python3", config["image"], "-I", "-B", "-u", "-c",
+                    _PROJECT if project else _BOOTSTRAP])
+    limit = _PROJECT_REPLY_LIMIT if project else _MAX_OUTPUT
+    hashes = {n: sha256(data).hexdigest() for n, data in files.items()}
+    with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryFile() as stdin:
+        # Never inherit host credentials, remote contexts, or proxy settings.
+        keys = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE") if sys.platform == "win32" else (
+            "PATH", "HOME", "XDG_RUNTIME_DIR")
+        env = {k: os.environ[k] for k in keys if k in os.environ}
+        env["DOCKER_CONFIG"] = temp
+        stdin.write(json.dumps(dict(task, files={k: base64.b64encode(v).decode("ascii") for k, v in files.items()},
+                                    hashes=hashes), ensure_ascii=False).encode())
         stdin.seek(0)
         try:
             with subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                  env=env) as process:
-                code, stdout, stderr = _capture(process)
-            if max(len(stdout), len(stderr)) > _MAX_OUTPUT:
-                return failure("实验日志超过 16 KiB，已中止，请精简输出", attempted=True, code=code)
+                                  env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+                code, stdout, stderr = _capture(process, limit)
+            if len(stdout) > limit or len(stderr) > _MAX_OUTPUT:
+                return failure("实验日志或产物超限，已中止，请精简输出。", attempted=True, code=code)
             if code in (125, 126, 127):
-                return failure("容器未能启动，请检查本地镜像、权限和 python3", code=code)
-            out = stdout.decode(errors="replace").strip()
+                return failure("请检查本地容器、镜像、python3 和所需编译器的可用性。", code=code)
             err = stderr.decode(errors="replace").strip()
+            artifacts = {}
+            if code == 0 and project:
+                try:
+                    out, artifacts = _result(stdout, project, hashes)
+                except Exception:
+                    return failure("实验输出、声明产物或输入校验不匹配。", attempted=True, code=code)
+            else:
+                out = "" if project else stdout.decode(errors="replace").strip()
             if code:
                 err = f"实验退出码 {code}。{err}"
-            elif not out:
-                err = f"未产生标准输出，无法核对实验结果。{err}"
-            return {"ok": code == 0 and bool(out), "stdout": out, "error": err,
-                    "attempted": True, "exit_code": code}
+            elif not (out or artifacts):
+                err = "未产生标准输出或声明的实验产物，无法核对实验结果。"
+            return {"ok": code == 0 and bool(out or artifacts), "stdout": out, "error": err,
+                    "attempted": True, "exit_code": code, "artifacts": artifacts}
         except subprocess.TimeoutExpired:
             return failure("实验超过 30 秒，已中止", attempted=True)
         except OSError:
-            return failure("无法启动本机容器运行时")
+            return failure("无法启动本机容器运行时。")
         finally:
-            # Killing a container client on timeout may leave its process alive.
             try:
                 subprocess.run(prefix + ["rm", "--force", name], timeout=5, env=env,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except (OSError, subprocess.TimeoutExpired):
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except (OSError, subprocess.SubprocessError):
                 pass
+
+
+def run_lab(source: str, files: dict[str, bytes], *, image=None) -> dict:
+    """Compatibility path for a single Python script."""
+    return _execute({"source": source}, files, image)
+
+
+def run_project(project: dict, files: dict[str, bytes], *, image=None) -> dict:
+    """Execute a model-suggested project with a fixed command inside a local container only."""
+    return _execute({"project": project}, files, image)

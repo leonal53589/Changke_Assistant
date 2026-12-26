@@ -124,11 +124,71 @@
 .sheet-image { padding:0; min-height:0; background:none; box-shadow:none; }
 .sheet-image img { margin:0 auto; width:100%; max-width:100%; height:auto; }
 
+/* Queue and experiment history */
+#queueOpen { padding-inline:11px; }
+#queueCount {
+  min-width:18px; border-radius:6px; padding-inline:4px; font:600 11px/18px Arial,sans-serif;
+  background:var(--tint); color:var(--primary);
+}
+#queueCount.attention { background:#fff1d5; color:var(--warn); }
+#queueStats,#queueHint,.queue-item small { font-size:12px; color:var(--muted); }
+#queueStats { margin-top:3px; display:block; }
+#queueRows { padding-block:4px; }
+#queueRows>h3 { padding-top:19px; }
+#queueRows>p { padding-bottom:18px; color:var(--muted); }
+.queue-item { padding-block:16px; overflow-wrap:anywhere; }
+.queue-item+.queue-item { border-top:1px solid var(--rule); }
+#queueRows h3 { margin:3px 0 8px; }
+.queue-item h3 { color:var(--ink); }
+#jobStatus,.lab-inputs { padding:12px 14px; margin-bottom:14px; border-radius:10px; overflow-wrap:anywhere; }
+#jobStatus { border:1px solid #dde1fb; background:#f8f9ff; }
+#jobStatus p,.queue-item p { font-size:12px; margin:6px 0 0; color:var(--body); line-height:1.65; }
+.job-meta,.job-actions { flex-wrap:wrap; gap:7px; }
+.job-meta { font-size:12px; color:var(--muted); }
+.job-meta strong { color:var(--body); font-size:13px; }
+.job-actions:not(:empty) { margin-top:10px; }
+.queue-item .job-actions button:last-child { margin-left:auto; color:var(--primary); }
+.reuse-field { display:block; margin-top:15px; }
+.reuse-field textarea { margin-top:5px; resize:vertical; max-height:25vh; }
+.lab-inputs { background:var(--soft); }
+.lab-inputs summary { font-weight:600; }
+.lab-inputs ul { max-height:172px; overflow:auto; }
+.lab-inputs li { display:grid; grid-template-columns:1fr auto; column-gap:9px; padding:8px 0 3px; }
+.lab-inputs small,.lab-inputs li span { color:var(--muted); font-size:12px; }
+.lab-inputs small { grid-column:1/-1; }
+.run-entry+.run-label { margin-top:18px; }
+
+/* Optional capabilities share the same defaults for single and batch jobs. */
+#workflowSettings { margin-top:15px; border:1px solid var(--line); border-radius:12px; }
+#workflowSettings details { padding-inline:15px; }
+#workflowSettings details+details { border-top:1px solid var(--rule); }
+#workflowSettings details[open] { padding-bottom:14px; }
+#workflowSettings summary { display:flex; gap:10px; align-items:center; padding-block:12px; font-weight:600; }
+#workflowSettings summary::-webkit-details-marker { display:none; }
+#workflowSettings summary span { color:var(--muted); font-size:12px; margin-left:auto; font-weight:500; }
+#workflowSettings summary::after {
+  content:""; height:6px; width:6px; margin-right:2px; flex:none;
+  border-bottom:1.5px solid var(--muted); border-right:1.5px solid var(--muted); transform:rotate(-45deg);
+}
+#workflowSettings [open] summary { color:var(--primary); }
+#workflowSettings [open] summary::after { transform:rotate(45deg); }
+#workflowSettings p,#workflowSettings .row span { color:var(--muted); font-size:12px; line-height:1.75; }
+#workflowSettings p { margin-bottom:10px; }
+#workflowSettings p:not(:first-of-type),#workflowSettings .row { margin-top:10px; }
+#workflowSettings button { margin-left:auto; }
+.flow-options { display:flex; gap:12px 20px; flex-wrap:wrap; padding:10px 12px; background:var(--soft); border-radius:8px; margin:10px 0; }
+.flow-options label,#visionPanel>label { display:flex; align-items:center; gap:6px; cursor:pointer; }
+.model-fields input[type=text] { display:block; font-size:13px; margin-top:5px; }
+
 @media(max-width:1230px) {
   #taskFolder b { display:none; }
   #taskSections { gap:13px; }
 }
 @media(max-width:1050px) {
+  #taskBoard .page-heading { gap:7px; }
+  #queueOpen { padding-inline:8px; }
+  #taskBoard .page-title { flex-shrink:0; }
+  #taskBoard #modelInfo { max-width:21vw; }
   #taskSections { gap:11px; }
   #taskSections button { font-size:12px; }
   #taskSections button:not(#taskFolder) { gap:3px; }

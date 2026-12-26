@@ -24,6 +24,11 @@ globalThis.fetch = async function (url, opts) {
     task: JSON.stringify(body.contents).includes("测量数据分析"),
     system: JSON.stringify(body.systemInstruction).includes("complete")
   };
+  const images = body.contents.flatMap(content => content.parts).filter(part => part.inlineData);
+  if (images.length) {
+    metadata.png = images.map(({inlineData: {mimeType, data}}) =>
+      [mimeType, require("node:crypto").createHash("sha256").update(Buffer.from(data, "base64")).digest("hex")]);
+  }
   fs.appendFileSync(path.join(process.env.HOME, "mock.jsonl"), JSON.stringify(metadata) + "\n");
   const answer = {
     complete: true, checks: ["仅限离线测试"], zip: "",

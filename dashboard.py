@@ -122,7 +122,7 @@ def diagnostics():
             versions[package] = metadata.version(package)
         except metadata.PackageNotFoundError:
             versions[package] = "unknown"
-    return json.dumps(dict(application="Changke Fetch 1.5.0", platform=sys.platform,
+    return json.dumps(dict(application="Changke Fetch 1.6.0", platform=sys.platform,
                            architecture=platform.machine(), python=platform.python_version(),
                            packaged=bool(getattr(sys, "frozen", False)), dependencies=versions),
                       indent=2, ensure_ascii=False)

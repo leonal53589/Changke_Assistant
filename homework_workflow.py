@@ -15,6 +15,9 @@ import requests
 from filelock import FileLock, Timeout
 
 import homework_ai
+import homework_jobs
+import homework_lab
+import homework_vision
 import homework_codex
 import homework_models
 import homework_engines
@@ -201,7 +204,9 @@ class HomeworkWorkflow:
         self.queue = queue or (lambda task_id, index, total: None)
         self.live = live is True
         self.codex_override = codex_override
-        self.engine_override = None
+        self.engine_override = self.api_override = None
+        self.jobs = homework_jobs.Store(self.root)
+        self.group = uuid.uuid4().hex
         self.desktop_settings = None  # Supplied by the desktop service for live model availability.
         self.use_task_ai = True
         self.deepseek_key = None  # Never serialize or put in a child process environment.
@@ -210,7 +215,7 @@ class HomeworkWorkflow:
         self.state = self.read()
 
     def read(self):
-        if not self.index.exists():
+        if not homework_jobs.regular(self.index):
             return {"tasks": {}, "last_sync": "", "auto": True, "auto_generate": False, "updates": []}
         data = json.loads(self.index.read_text(encoding="utf-8"))
         if not isinstance(data.get("tasks"), dict):
@@ -256,12 +261,20 @@ class HomeworkWorkflow:
         _save(self.index, self.state)
 
     def run(self, action: str, task_id="", version="", feedback="", *, prepare=True, engine="api"):
+        homework_jobs.regular(self.root / ".workflow.lock")
         try:
             with self.lock:
                 self.state = self.read()
                 self._recover_generation()
+                if action in ("resume", "reuse"):
+                    self.jobs.pause(interrupted=True, key=task_id)
                 if action in ("task_ai", "course_policy", "import_files", "remove_personal", "select_final"):
                     self._local(action, task_id, version, feedback)
+                elif action in preferences.CONFIG:
+                    self.state.update(preferences.configure(action, feedback))
+                elif action == "api_settings":
+                    model, effort = preferences.api_choice(task_id, version)
+                    self.state.update(api_model=model, api_effort=effort)
                 elif action == "codex_settings":
                     model, effort = homework_models.validate(task_id, version)
                     self.state.update(codex_model=model, codex_effort=effort)
@@ -282,6 +295,7 @@ class HomeworkWorkflow:
                     try:
                         return self._run_job(action, task_id, version, feedback, prepare, engine)
                     except (homework_codex.Cancelled, homework_models.EngineUnavailable):
+                        self.jobs.pause(self.group)
                         # The batch can resume from the last committed version.
                         # In particular, an expired login must not invalidate prior results.
                         preferences.pause_automatic(self.state)
@@ -309,15 +323,17 @@ class HomeworkWorkflow:
                 policies[course] = feedback
         elif action == "task_ai":
             catalog = self.desktop_settings(self.state)["codex_models"] if self.desktop_settings else None
-            task["ai_override"] = preferences.choice(preferences.parse_options(feedback, 1024), catalog)
-            task["version"] = uuid.uuid4().hex
+            choice = preferences.choice(preferences.parse_options(feedback, 1024), catalog)
+            if choice != task.get("ai_override"):
+                task["ai_override"] = choice
+                task["version"] = uuid.uuid4().hex
         else:
             self.state["tasks"][task_id] = workspace.apply(self.root, task, action, feedback)
 
     def _run_job(self, action, task_id, version, feedback, prepare, engine):
         if action == "submit":
             validate_submission(self.live, self.state["tasks"].get(task_id), version)
-        elif action not in ("sync", "auto_sync", "prepare_selected", "restore", "reconcile", "generate", "generate_text", "revise"):
+        elif action not in ("sync", "auto_sync", "prepare_selected", "restore", "reconcile", "generate", "generate_text", "revise", "resume", "reuse", "queued"):
             raise ValueError("未识别的待办操作。")
         if self.lms.account() != self.account:
             raise PermissionError("登录账号已变化，请重新登录。")
@@ -338,11 +354,24 @@ class HomeworkWorkflow:
             self._restore(task, feedback)
         elif action == "submit":
             self._submit(task)
+        elif action in ("resume", "reuse", "queued"):
+            if not task["can_generate"] or task["status"] not in ("ready", "blocked", "error", "generated"):
+                raise ValueError("该作业当前不可恢复。")
+            queued = action == "queued"
+            job = self.jobs.open(task, reuse=action == "reuse", group="desktop-" + self.group if queued else None)
+            options = job.read("options") or {}
+            if action == "reuse":
+                if workspace.files_changed(self.root, task):
+                    raise ValueError("本地交付文件已变化，请重新生成。")
+                options["feedback"] = "\n".join(filter(None, (options.get("feedback"), feedback.strip())))
+            self._check_cancel()
+            a = self._refresh(task)
+            self._prepare(a, {}, True, job.row["profile"]["engine"], force=True,
+                          job=job, reuse=action == "reuse", **options)
         elif action in ("generate", "generate_text", "revise"):
             if not task["can_generate"] or task["status"] not in ("ready", "blocked", "error", "generated"):
                 raise ValueError("该作业当前无法重新生成。")
-            if not (self.use_task_ai and task.get("ai_override")) and (
-                    engine not in homework_engines.ENGINES or (engine == "api" and not homework_ai.ai_model())):
+            if not self._profile(task, engine):
                 raise ValueError("请先配置生成引擎。")
             transcribed = action == "generate_text"
             indices = []
@@ -481,7 +510,7 @@ class HomeworkWorkflow:
             except homework_codex.Cancelled:
                 raise
             except Exception as exc:
-                if task.get("files"):
+                if self._has_progress(task):
                     task.update(sync_error=True, last_error="同步失败，已保留上一版。" + message(exc))
                 else:
                     self._store(task, "error", message(exc))
@@ -497,7 +526,7 @@ class HomeworkWorkflow:
         pending = []
         for a in queue:
             task = tasks[a.id]
-            if task["status"] != "ready":
+            if task["status"] != "ready" or task.get("sync_error"):
                 continue
             if selection is not None and selection.get(a.id) != task["version"]:
                 continue
@@ -509,14 +538,38 @@ class HomeworkWorkflow:
                 if selection is None and preferences.policy(self.state, task) == "manual":
                     continue
             pending.append(a)
-        for i, a in enumerate(pending, 1):
-            self._check_cancel()
-            if prepare:
-                self.queue(a.id, i, len(pending))
-            if a.restriction():
-                self._store(tasks[a.id], "blocked", a.restriction())
-                continue
-            self._prepare(a, courses, prepare, engine)
+        batch = {}
+        if prepare:
+            current = self.jobs.read()
+            for a in pending:
+                task = tasks[a.id]
+                old = current.get(a.id, {})
+                if old.get("version") == task["version"] and (
+                        old.get("status") in ("running", "queued") or automatic and old.get("status") in ("paused", "failed")):
+                    continue
+                try:
+                    profile = self._profile(task, engine)
+                    if profile and not a.restriction():
+                        batch[a.id] = self.jobs.enqueue(task, profile, group=self.group, replace=not automatic)
+                except ValueError as exc:
+                    self._store(task, "ready", message(exc))
+        try:
+            for i, a in enumerate(pending, 1):
+                self._check_cancel()
+                if a.restriction():
+                    self._store(tasks[a.id], "blocked", a.restriction())
+                    continue
+                if prepare:
+                    job = batch.get(a.id)
+                    if not job:
+                        continue
+                    self.queue(a.id, i, len(pending))
+                    if self.jobs.read().get(a.id, {}).get("uid") != job.row["uid"]:
+                        continue  # The student removed this waiting entry.
+                self._prepare(a, courses, prepare, engine, job=batch.get(a.id))
+        finally:
+            if batch:
+                self.jobs.pause(self.group)
         if selection is not None and len(selection) != len(pending):
             raise ValueError(f"已跳过 {len(selection) - len(pending)} 项已变化或不可生成的作业，请查看最新状态。")
 
@@ -587,6 +640,14 @@ class HomeworkWorkflow:
             target = target / uuid.uuid4().hex
         return self.lms.download(file, target)
 
+    def _has_progress(self, task):
+        if task.get("files"):
+            return True
+        if task.get("status") not in ("blocked", "ready"):
+            return False
+        row = self.jobs.read().get(task["id"])
+        return bool(row and row["version"] == task["version"])
+
     def _materials(self, a):
         old = self.state["tasks"][a.id]
         folder = self.root / a.id
@@ -622,7 +683,7 @@ class HomeworkWorkflow:
                 task.update({k: old[k] for k in ("files", "hashes", "preview", "model", "history", "runs",
                                                  "finalized", "engine", "checks") if k in old})
             self._store(task, "blocked", a.restriction())
-        elif errors and old.get("files"):
+        elif errors and self._has_progress(old):
             old["last_error"] = "部分附件下载失败，保留上一版，请重新同步。"
             old["sync_error"] = True
             _save(self.index, self.state)
@@ -636,7 +697,12 @@ class HomeworkWorkflow:
             if old.pop("sync_error", False):
                 old["last_error"] = ""
             if old["revision"] != a.revision or old.get("inputs") != task["inputs"]:
-                old.update(due_at=a.due_at, course=a.course, revision=a.revision, version=uuid.uuid4().hex, updated_at=now(),
+                # Invalidate old UI/submit confirmations even for a deadline edit.
+                # Keep a matching generation checkpoint only after comparing content
+                # and all input hashes above. Restore rechecks the actual files again.
+                version = uuid.uuid4().hex
+                self.jobs.rebind(old, version)
+                old.update(due_at=a.due_at, course=a.course, revision=a.revision, version=version, updated_at=now(),
                            materials=task["materials"], inputs=task["inputs"])
             old.update(content_revision=a.content_revision, has_images=task["has_images"] or old.get("has_images", False),
                        course_id=a.course_id, requirements_text=task["requirements_text"])
@@ -673,7 +739,92 @@ class HomeworkWorkflow:
             warnings.append("课件同步失败：" + message(exc))
         return paths, warnings
 
-    def _prepare(self, a, courses, prepare, engine, feedback="", force=False, transcribed=False, indices=()):
+    def _profile(self, task, engine, state=None):
+        state = self.state if state is None else state
+        selected = task.get("ai_override") if self.use_task_ai else None
+        if self.desktop_settings:
+            picked = preferences.effective(task, self.desktop_settings(state))
+            if not picked["ready"]:
+                raise ValueError(picked["error"])
+            engine, model, effort = picked["engine"], picked["model"], picked["effort"]
+        elif selected:
+            picked = preferences.choice(selected)
+            engine, model, effort = picked["engine"], picked["model"], picked["effort"]
+        elif engine == "codex":
+            model, effort = self.codex_override or homework_models.settings(state)
+        elif engine in homework_engines.NAMES:
+            model, effort = self.engine_override or homework_engines.settings(engine, state)
+        elif engine == "api":
+            model, effort = self.api_override or (state.get("api_model", ""), state.get("api_effort", ""))
+        else:
+            return None
+        if engine == "api":
+            model = model or state.get("api_model") or homework_ai.ai_model()
+            if not model:
+                return None
+            model, effort = preferences.api_choice(model, effort)
+            label = " · ".join(filter(None, (model, effort)))
+        elif engine == "codex":
+            label = homework_codex.label(model, effort)
+        else:
+            label = homework_engines.label(engine, model, effort)
+        vision = preferences.visual_settings(state)
+        return dict(engine=engine, model=model, effort=effort, label=label,
+                    endpoint=homework_jobs.digest(homework_ai._endpoint()) if engine == "api" else "",
+                    vision=preferences.visual(engine, {"vision": vision}),
+                    image=homework_lab.lab_capabilities(image=state.get("lab_image"))["image"] if engine != "codex" else "",
+                    repairs=state.get("repairs", 0))
+
+    def _prepare(self, a, courses, prepare, engine, feedback="", force=False, transcribed=False, indices=(),
+                 job=None, reuse=False):
+        task = self.state["tasks"][a.id]
+        if not prepare:
+            self._store(dict(task, checks=list(courses[a.course_id][1])), "ready",
+                        delivery_limit(a.instructions) or "资料已同步，等待 AI 生成。")
+            return
+        options = dict(feedback=feedback, transcribed=transcribed, indices=list(indices))
+        if job is None:
+            profile = self._profile(task, engine)
+            if not profile:
+                raise ValueError("请先配置生成引擎。")
+            job = self.jobs.enqueue(task, profile, group=self.group, replace=True, options=options)
+        else:
+            profile = job.row["profile"]
+            engine = profile["engine"]
+            if engine not in homework_engines.ENGINES:
+                raise ValueError("已保存的引擎无效。")
+            if engine == "api" and profile["endpoint"] != homework_jobs.digest(homework_ai._endpoint()):
+                raise ValueError("兼容 API 地址已变化，不能继续原请求。")
+            if self.desktop_settings:
+                configured = preferences.effective(dict(task, ai_override={
+                    k: profile[k] for k in ("engine", "model", "effort")}), self.desktop_settings(self.state))
+                if not configured["ready"]:
+                    raise ValueError(configured["error"])
+            if preferences.visual(engine, {"vision": preferences.visual_settings(self.state)}) != profile["vision"]:
+                raise ValueError("图片授权或可用性已变化，请重新生成。")
+            if engine != "codex" and profile["image"] != homework_lab.lab_capabilities(
+                    image=self.state.get("lab_image"))["image"]:
+                raise ValueError("实验镜像已变化，请重新生成。")
+        job.start(reuse=reuse, options=options)
+        try:
+            self._generate(a, courses, job, profile, feedback, force, transcribed, indices)
+            current = self.state["tasks"][a.id]
+            failed = current.get("last_error") or current.get("sync_error") or current["status"] != "generated"
+            if failed:
+                job.update(status="failed", version=current["version"],
+                           message=current.get("last_error") or current.get("message", ""),
+                           draft=job.row.get("draft", "") if job.row.get("render_interrupted") else "")
+            else:
+                job.stage("已完成", status="done", version=current["version"], message="作业文件已生成。")
+        except (homework_codex.Cancelled, homework_models.EngineUnavailable) as exc:
+            job.update(status="paused", message=message(exc))
+            raise
+        except Exception as exc:
+            job.update(status="failed", message=message(exc))
+            raise
+
+    def _generate(self, a, courses, job, profile, feedback, force, transcribed, indices):
+        engine = profile["engine"]
         folder = self.root / a.id
         if force:
             self._materials(a)
@@ -686,31 +837,32 @@ class HomeworkWorkflow:
         output = None
         try:
             self._check_cancel()
-            selected = task.get("ai_override") if self.use_task_ai else None
-            if prepare and selected:
-                selected = preferences.choice(selected)
-                engine = selected["engine"]
-            if prepare and self.desktop_settings:
-                profile = preferences.effective(task, self.desktop_settings(self.state))
-                if profile["engine"] != engine:
-                    raise ValueError("生成引擎已变化，请刷新后重试。")
-                if not profile["ready"]:
-                    if force:
-                        raise ValueError(profile["error"])
-                    self._store(task, "ready", profile["error"])
-                    return
-            if not prepare or engine == "off" or (engine == "api" and not homework_ai.ai_model()):
-                task["checks"] = list(warnings)
-                self._store(task, "ready", delivery_limit(a.instructions) or "资料已同步，等待 AI 生成。")
-                return
             self.progress("正在生成 · " + a.title)
             attachments = _paths(folder, task["materials"])
             personal = workspace.personal_paths(self.root, task) if force else []
-            previous = workspace.revision_paths(self.root, task, indices) if indices else []
+            # An earlier edit may have replaced the current version. Pin the original
+            # selection instead of sending a different file now occupying the same index.
+            if indices and job.row.get("basis"):
+                basis = job.read("basis")
+                # A manually edited draft may have been archived under another name,
+                # or excluded from history. revision_paths still enforces the same
+                # assignment's delivery directory. The signature below pins every byte.
+                if not isinstance(basis, list) or len(basis) != len(indices) or not job.row.get("signature"):
+                    raise ValueError("原来选择的文件记录不完整，请重新生成。")
+                previous = workspace.revision_paths(self.root, dict(task, files=basis), list(range(len(basis))))
+            else:
+                previous = workspace.revision_paths(self.root, task, indices) if indices else []
             materials = [*attachments, *personal, *previous]
             if homework_engines.has_images([*attachments, *personal]) and engine != "codex":
                 self.state["tasks"][a.id]["has_images"] = task["has_images"] = True
-            homework_engines.check_images(engine, materials, a.description, transcribed, feedback)
+            job.stage("准备输入")
+            signature = homework_jobs.digest([a.content_revision, [(p.name, _hash(p)) for p in materials],
+                                               [(p.name, _hash(p)) for p in courseware]])
+            if job.row.get("signature", signature) != signature:
+                raise ValueError("实验输入或课件已变化，请重新生成。")
+            if previous and not job.row.get("basis"):
+                job.checkpoint("basis", [task["files"][i] for i in indices], signature=signature)
+            job.update(signature=signature, render_interrupted=False)
             task.update(version=uuid.uuid4().hex, preview="", files=[], checks=list(warnings), engine=engine,
                         last_error="", hashes={}, runs=[], finalized=False)
             included, assignment_parts, scanned = set(), [], set()
@@ -720,26 +872,36 @@ class HomeworkWorkflow:
             # The student's own examples, code and old reports are not assignment rules.
             requirements = "\n".join([a.instructions, *assignment_parts])
             task["checks"].extend(notes)
-            if engine != "codex" and scanned.intersection(materials):
+            if scanned.intersection(materials):
                 # A previous scan only needs transcription while that specific file is selected.
                 current = self.state["tasks"][a.id]
                 if scanned.intersection(attachments):
                     current["platform_has_images"] = task["platform_has_images"] = True
                 if scanned.intersection([*attachments, *personal]):
                     current["has_images"] = task["has_images"] = True
-                if not (transcribed and feedback.strip()):
+                if profile["vision"] == "text" and not (transcribed and feedback.strip()):
                     current["scanned_files"] = [str(p.relative_to(folder)) for p in previous if p in scanned]
                     raise ValueError("作业 PDF 无可读取文字，尚未调用模型。请核对扫描件并转录要求后再生成。")
+            images, visual_note, covered = homework_vision.prepare(
+                engine, materials, scanned=scanned, transcribed=transcribed,
+                native=profile["vision"] == "native", ocr=profile["vision"] == "ocr")
+            if visual_note:
+                context += "\n" + visual_note
+            homework_engines.check_images(engine, [p for p in materials if p not in covered],
+                                          "" if covered and "[图片未开放" not in a.description else a.description,
+                                          transcribed, feedback)
             if transcribed:
                 task["checks"].append("已使用本人核对的图片转录内容，请核实文字与原图一致。")
                 feedback = "本人核对的图片转录及补充说明：\n" + feedback
-            required_data = [path for path in [*personal, *previous] if path not in included]
+            required_data = [path for path in [*personal, *previous] if path not in included and path not in covered]
             if engine != "codex":
                 for path in required_data:
                     if transcribed and (homework_engines.has_images([path]) or path in scanned):
                         continue
                     raise ValueError(f"未能读取所选文件「{path.name}」，尚未调用模型。请转为可读格式、缩小文件或取消选择。")
-            if not a.description and "【作业附件" not in context and not feedback and not (personal or previous):
+            native_attachment = engine == "codex" and homework_engines.has_images(attachments)
+            if (not covered and not native_attachment and not a.description and "【作业附件" not in context
+                    and not feedback and not (personal or previous)):
                 raise ValueError("未读到作业要求，请补充说明后再生成。")
             if task["checks"]:
                 context += "\n材料读取提示\n" + "\n".join(task["checks"])
@@ -762,23 +924,24 @@ class HomeworkWorkflow:
             task["skill"] = f"{homework_skill.NAME}@{homework_skill.VERSION}"
             if engine not in homework_engines.ENGINES:
                 raise ValueError("生成引擎无效。")
-            overrides = (selected["model"], selected["effort"]) if selected else None
+            task["model"] = profile["label"]
+            args.update(model=profile["model"], effort=profile["effort"], job=job,
+                        repairs=homework_jobs.repair_limit(profile["repairs"]), cancel=self.cancel)
+            if transcribed:
+                args["materials"] = [p for p in materials if not homework_engines.has_images([p])]
+                required_data = [p for p in required_data if p in args["materials"] and p not in scanned]
             if engine == "codex":
-                model, effort = overrides or self.codex_override or homework_models.settings(self.state)
-                task["model"] = homework_codex.label(model, effort)
-                args.update(progress=self.progress, cancel=self.cancel, model=model, effort=effort,
-                            required_data=required_data)
+                args.update(progress=self.progress, required_data=required_data, images=images)
                 generate = homework_codex.generate
-            elif engine in homework_engines.NAMES:
-                model, effort = overrides or self.engine_override or homework_engines.settings(engine, self.state)
-                task["model"] = homework_engines.label(engine, model, effort)
-                args.update(engine=engine, model=model, effort=effort, cancel=self.cancel,
-                            progress=self.progress, transcribed=transcribed)
-                args["api_key"] = self.deepseek_key if engine == "deepseek" else self.gemini_key
-                generate = homework_engines.generate
             else:
-                task["model"] = homework_ai.ai_model()
-                generate = homework_ai.generate
+                args.update(images=images, image=profile["image"])
+                if engine in homework_engines.NAMES:
+                    args.update(engine=engine, progress=self.progress, transcribed=transcribed,
+                                vision_covered=covered,
+                                api_key=self.deepseek_key if engine == "deepseek" else self.gemini_key)
+                    generate = homework_engines.generate
+                else:
+                    generate = homework_ai.generate
             # Only the on-disk snapshot has the marker. A normal result, failure
             # or cancellation replaces it atomically with the new or prior version.
             original = self.state["tasks"][a.id]
@@ -809,6 +972,8 @@ class HomeworkWorkflow:
         except (homework_codex.Cancelled, homework_models.EngineUnavailable):
             raise
         except Exception as exc:
+            if isinstance(exc, OSError) and job.row.get("draft"):
+                job.update(render_interrupted=True)
             # Failed model calls require explicit retry, never an unattended billing loop.
             previous = self.state["tasks"][a.id]
             if previous.get("files"):

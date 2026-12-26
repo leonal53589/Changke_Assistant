@@ -15,7 +15,8 @@ const homework = (() => {
   const filters = {
     active: task => !filters.archive(task),
     generated: task => task.status === "generated",
-    attention: task => filters.active(task) && (!!task.last_error || task.files_changed || ["blocked", "error", "uncertain"].includes(task.status)),
+    attention: task => filters.active(task) && (!!task.last_error || task.files_changed ||
+      flow.waiting(jobFor(task)) || ["blocked", "error", "uncertain"].includes(task.status)),
     archive: task => ["submitted", "inactive"].includes(task.status),
   };
   const emptyBoard = () => ({ tasks: [], busy: false, last_sync: "", ai_ready: false });
@@ -23,9 +24,13 @@ const homework = (() => {
   let filter = "active", selected = null, section = "", editing = false;
   let refreshTimer, generation = 0, sending = false, loaded = false;
   const drafts = new Map(), pending = new Map();
-  const needsText = (task, indices = []) => ["gemini","deepseek","api"].includes(taskAI(task).engine) &&
+  const canTranscribe = (task, indices = []) => ["gemini","deepseek","api"].includes(taskAI(task).engine) &&
     (task.has_images || indices.some(i => task.scanned_files?.includes(task.files[i]) ||
       /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i.test(task.files[i])));
+  const needsText = (task, indices) => canTranscribe(task,indices) &&
+    !["native","ocr"].includes(taskAI(task).vision);
+  const jobFor = task => board.jobs?.find(job=>job.id === task.id);
+  const jobLabel = job => job.engine === "api" ? "兼容 API · " + job.label : job.label;
   const engineSummary = () => [engines[currentEngine()], board[currentEngine()+"_model"]].filter(Boolean).join(" · ");
   const engines = { codex: "Codex CLI", deepseek: "DeepSeek API", gemini: "Gemini CLI", api: "兼容 API", off: "仅同步" };
   const running = task => board.busy && board.running_id === task.id;
@@ -34,9 +39,13 @@ const homework = (() => {
     xhigh: "超高", max: "最高", ultra: "极高", persistent: "持续"
   }));
   const modelDrafts = new Map();
-  const modelEngines = ["codex", "deepseek", "gemini"];
+  const modelEngines = ["codex", "deepseek", "gemini", "api"];
+  const apiEfforts = ["minimal","low","medium","high","xhigh"];
   const keyEngines = ["deepseek", "gemini"];
   const currentEngine = () => board.engine || (board.ai_ready ? "api" : "off");
+  const routeLabel = () => board.smart_routing && currentEngine() !== "off" ?
+    "智能路由（" + (board.route_engines || []).map(k=>engines[k]).join("、") + "）" : "";
+  const canAutomate = () => routeLabel() ? board.route_ready ?? board.ai_ready : board.ai_ready;
   const taskAI = task => task.effective_ai || {
     engine:currentEngine(), ready:board.ai_ready, label:engineSummary(),
   };
@@ -44,10 +53,12 @@ const homework = (() => {
   let displayedEngine = "";
   const courseColors = ["#7c7ae4", "#3eaa95", "#ed9567", "#528dce", "#d782a1", "#a986de", "#37a4c7", "#c19b52"];
   const courseColor = new Map();
+  const read = () => ({board, selected, disabled:!loaded || sending || board.busy,
+    locked:!loaded || sending || board.accept_queue === false});
   const workspace = studentWorkspace({
-    read:() => ({board, selected, disabled:!loaded || sending || board.busy}),
-    text, icon, formatDate, action, taskAI, engines, selectOptions, effortLabel, showSection
+    read, text, icon, formatDate, action, taskAI, engines, selectOptions, effortLabel, showSection, jobFor, jobLabel, apiEfforts
   });
+  const flow = taskFlow({read, text, action, locate, showSection, jobFor, jobLabel, formatDate, promptJob:workspace.promptJob});
 
   for (const tab of document.querySelectorAll("header nav button")) {
     tab.onclick = () => {
@@ -105,7 +116,10 @@ const homework = (() => {
   }
 
   function badge(task, target) {
+    const job = jobFor(task);
     const [label, color] = running(task) ? ["生成中", "running"] :
+      job?.status === "queued" ? ["排队中","running"] :
+      flow.waiting(job) && job.resumable ? ["可继续","blocked"] :
       task.status === "generated" && task.files_changed ? ["文件有变动", "blocked"] :
       task.status === "blocked" && task.can_generate === false
       ? ["仅查看", ""] : statuses[task.status] || ["待核实", "error"];
@@ -260,7 +274,7 @@ const homework = (() => {
       byId("generationNotice").open = false;
       const initial = task.finalized ? "files" : task.preview || task.checks.length ? "report" :
         !task.description && task.materials.length ? "materials" : "requirements";
-      showSection(sameTask && ["materials","files"].includes(section) ? section : initial);
+      showSection(sameTask && ["materials","files","runs"].includes(section) ? section : initial);
       byId("taskChecks").open = task.status !== "generated";
       editing = false;
       byId("confirmTranscript").checked = false;
@@ -292,34 +306,44 @@ const homework = (() => {
     panel.hidden = !modelEngines.includes(active);
     if (panel.hidden) return;
     const models = board[active + "_models"] || [];
-    const codex = active === "codex";
-    const saved = { model: board[active + "_model"] || "", effort: board[active + "_effort"] || "" };
+    const codex = active === "codex", api = active === "api";
+    const saved = { model: (api ? board.api_custom_model : board[active + "_model"]) || "", effort: board[active + "_effort"] || "" };
     const draft = modelDrafts.get(active);
-    if (draft?.model === saved.model && draft.effort === saved.effort) modelDrafts.delete(active);
+    if (draft?.model.trim() === saved.model && draft.effort === saved.effort) modelDrafts.delete(active);
     const {model, effort} = draft || saved;
-    const current = models.find(m => m.id === model);
+    const current = api ? {efforts:apiEfforts} : models.find(m => m.id === model);
     const modelSelect = byId("codexModel"), effortSelect = byId("codexEffort");
+    const apiInput = byId("apiModel");
+    modelSelect.hidden = api;
+    apiInput.hidden = !api;
+    if (api) {
+      apiInput.placeholder = board.api_env_model ? "默认 · " + board.api_env_model : "请输入服务支持的模型名";
+      if (apiInput.value !== model) apiInput.value = model;
+    }
     const options = models.map(m => [m.id, m.name || m.id]);
     if (codex) options.unshift(["", "Codex 默认"]);
-    const modelValid = selectOptions(modelSelect, options, model);
-    const defaultLabel = !model ? "先选择具体模型" :
+    const modelValid = api ? !!(model.trim() || board.api_env_model) : selectOptions(modelSelect, options, model);
+    const defaultLabel = api ? "模型默认" : !model ? "先选择具体模型" :
       current?.default_effort ? "默认 · " + effortLabel(current.default_effort) : "模型默认";
     const effortValid = selectOptions(effortSelect, [["", defaultLabel],
       ...(current?.efforts || []).filter(Boolean).map(level => [level, effortLabel(level)])], effort);
     const invalid = !modelValid || !effortValid;
     const note = byId("codexModelsNote");
-    note.textContent = invalid ? "所选模型或强度不可用，请重新选择。" : board[active + "_models_note"] || "";
+    note.textContent = api && !modelValid ? "请填写服务支持的模型名，或配置环境变量 CHANGKE_AI_MODEL。" :
+      invalid ? "所选模型或强度不可用，请重新选择。" : api ?
+      "仅在服务支持 reasoning_effort 时指定推理强度。默认不发送此参数。" : board[active + "_models_note"] || "";
     note.hidden = !note.textContent;
     note.classList.toggle("invalid", invalid);
     const locked = disabled || (codex && !board.codex_ready);
-    modelSelect.disabled = locked;
+    apiInput.disabled = modelSelect.disabled = locked;
     modelSelect.title = model || "跟随 Codex 默认设置";
     effortSelect.disabled = locked || !current || (!current.efforts?.length && !effort);
     byId("modelReset").hidden = !hasDraft();
     byId("modelReset").disabled = disabled;
     byId("codexSave").disabled = locked || invalid || (!hasDraft() && !(board[active + "_ready"] && !board.ai_ready));
     byId("codexCurrent").textContent = (hasDraft() ? "尚未保存 · 当前 " : "当前 · ") +
-      (saved.model ? saved.model + " · " + (saved.effort || "模型默认") : codex ? "Codex 默认" : "需重选");
+      (saved.model || api && board.api_env_model ? (saved.model || board.api_env_model) + " · " +
+        (saved.effort || "模型默认") : codex ? "Codex 默认" : "需重选");
   }
 
   function clearKeyInput() {
@@ -339,23 +363,25 @@ const homework = (() => {
     }
     renderModelSettings(active, disabled);
     const details = chosen ? " · " + chosen + (effort ? " · " + (effortNames.get(effort) || effort) : "") : "";
-    const mode = active === "off" ? "" : hasDraft() ? " · 待保存" : !board.ai_ready ?
-      ready ? " · 需重选" : " · 未连接" : board.auto_generate ? " · 自动" : "";
-    info.querySelector("span").textContent = engine + mode + (board.ai_ready ? details : "");
-    info.title = engine + details + mode + " · 打开 AI 设置";
-    info.classList.toggle("off", !board.ai_ready);
+    const mode = active === "off" ? "" : hasDraft() ? " · 待保存" : !canAutomate() ?
+      routeLabel() ? " · 无可用引擎" : ready ? " · 需重选" : " · 未连接" : board.auto_generate ? " · 自动" : "";
+    info.querySelector("span").textContent = routeLabel() ? "智能路由" + mode :
+      engine + mode + (board.ai_ready ? details : "");
+    info.title = [routeLabel(), engine + details + mode, "打开 AI 设置"].filter(Boolean).join(" · ");
+    info.classList.toggle("off", !canAutomate());
     info.classList.toggle("muted", active === "off");
     byId("engineOpen").disabled = !loaded;
     byId("engineStatus").parentElement.classList.toggle("off", !ready);
     byId("engineStatus").parentElement.classList.toggle("muted", active === "off");
     byId("engineStatus").textContent = active === "off" ? "仅同步课程和待办，已有作业文件与历史版本会保留。" :
+      active === "api" && board.api_available && !ready ? "已配置 API 地址，请填写模型名。" :
       board[active + "_status"] || (ready ? board[active + "_model"] || "已连接" : "未连接");
     if (ready && active !== "off") {
       byId("engineStatus").textContent += board.test_result ? " · 测试已通过" : " · 未在线验证";
     }
     for (const item of document.querySelectorAll("#engineOptions input")) {
       item.checked = item.value === active;
-      item.disabled = disabled || (item.value === "api" && !board.api_ready);
+      item.disabled = disabled || (item.value === "api" && !(board.api_available || board.api_ready));
     }
     const keyVisible = keyEngines.includes(active);
     byId("providerKeyPanel").hidden = !keyVisible;
@@ -381,8 +407,8 @@ const homework = (() => {
     result.hidden = !result.textContent || active === "off";
     byId("engineGuide").textContent = active === "codex" && !ready ? "安装 Codex CLI 后，在终端运行 codex login 登录，再点「重新检测」。" :
       active === "gemini" && !ready ? "在终端运行 gemini 完成登录，再点「重新检测」。" :
-      active === "api" ? "可用环境变量 CHANGKE_AI_MODEL、CHANGKE_AI_BASE_URL 和 CHANGKE_AI_KEY 配置兼容 API，重启后生效。" : "";
-    byId("autoGenerate").disabled = disabled || ((!board.ai_ready || hasDraft() || !!byId("providerKey").value) && !board.auto_generate);
+      active === "api" ? "通过环境变量 CHANGKE_AI_BASE_URL 和 CHANGKE_AI_KEY 配置地址与密钥，重启后生效。模型名留空时使用 CHANGKE_AI_MODEL。" : "";
+    byId("autoGenerate").disabled = disabled || ((!canAutomate() || hasDraft() || !!byId("providerKey").value) && !board.auto_generate);
     byId("autoGenerate").checked = !!board.auto_generate;
   }
 
@@ -448,6 +474,7 @@ const homework = (() => {
     renderEngine(disabled);
     workspace.policies(disabled);
     renderRun();
+    flow.render();
     const preventStart = hasDraft();
     const auto = currentEngine() !== "off" && (board.auto_generate ||
       Object.values(board.course_policies || {}).includes("auto"));
@@ -456,7 +483,7 @@ const homework = (() => {
     byId("taskSync").disabled = disabled || (preventStart && auto);
     byId("homeSync").disabled = byId("taskSync").disabled;
     byId("checkReceipt").disabled = byId("historyOpen").disabled = disabled;
-    const batch = board.ai_ready || board.tasks.some(t=>t.effective_ai?.ready);
+    const batch = canAutomate() || board.tasks.some(t=>t.effective_ai?.ready);
     byId("taskBatch").hidden = !batch;
     byId("taskBatch").disabled = disabled || preventStart;
     byId("taskSync").classList.toggle("busy", board.busy && byId("taskRun").hidden);
@@ -484,15 +511,24 @@ const homework = (() => {
     const inputs = personal.length ? "及 " + personal.length + " 份个人材料" : "";
     notice.querySelector("summary").textContent = engines[ai.engine] + " 将接收作业资料" + inputs + "，可能产生费用 · 查看范围";
     const namesOf = items => items.map(path=>path.split(/[\\/]/).pop()).join("、");
-    notice.querySelector("p").textContent = [selected.course + " · " + selected.title,ai.label,
+    const canType = canTranscribe(selected, revisions);
+    const transcribing = canType && editing && byId("confirmTranscript").checked;
+    const imageNotice = transcribing ? "仅发送文字转录，不发送原图。" :
+      ai.vision === "native" ? "将发送筛选后的图片供模型读取。" :
+      ai.vision === "ocr" ? "将发送本地 OCR 提取的文字。" : "";
+    notice.querySelector("p").textContent = [selected.course + " · " + selected.title,ai.label,ai.reason,
       "发送作业要求、相关课件节选、补充要求、配置的署名及本题附件内容。",
+      imageNotice,
       names.length ? "作业附件：" + names.join("、") : "本题无附件。",
       personal.length ? "个人材料：" + namesOf(personal) : "",
       revisions.length ? "参考现有文件：" + namesOf(revisions.map(i=>selected.files[i])) : "",
       selected.plan?.tags?.length ? "需核实：" + selected.plan.tags.join("、") : "",
       names.some(n => /\.doc$/i.test(n)) ? "旧版 Word 文档可能无法保留原排版，请核对模板。" : ""].filter(Boolean).join("\n");
-    const engineLabel = modelEngines.includes(ai.engine) ? "用 " + engines[ai.engine].split(" ")[0] + " 生成" : "生成作业";
-    byId("taskGenerate").textContent = running(selected) ? "正在生成…" : selected.status === "ready" ? engineLabel : "重新生成";
+    const engineLabel = ai.engine === "api" ? "用 API 生成" :
+      modelEngines.includes(ai.engine) ? "用 " + engines[ai.engine].split(" ")[0] + " 生成" : "生成作业";
+    const job = jobFor(selected);
+    byId("taskGenerate").textContent = running(selected) ? "正在生成…" : job?.status === "queued" ? "等待生成" :
+      flow.waiting(job) ? "从头生成" : selected.status === "ready" ? engineLabel : "重新生成";
     const showFilesAction = generated && editable && !editing;
     const direct = board.live === true && canSubmit(selected);
     byId("taskSubmit").hidden = !showFilesAction || !direct;
@@ -500,16 +536,28 @@ const homework = (() => {
     byId("reviewFiles").hidden = !showFilesAction || !selected.files_changed;
     byId("platformOpen").hidden = !byId("goSubmit").hidden;
     for (const button of byId("taskActions").querySelectorAll("button")) button.disabled = disabled;
-    const transcript = generate && needsText(selected, revisions);
-    byId("transcriptRow").hidden = !editing || !transcript;
+    const transcript = generate && (needsText(selected, revisions) || transcribing);
+    byId("transcriptRow").hidden = !editing || !canType;
+    const enqueued = flow.active(job) || running(selected);
+    const enqueue = byId("enqueueTask");
+    enqueue.hidden = !generate || editing || selected.status !== "ready" || !!personal.length || transcript ||
+      enqueued || flow.waiting(job);
+    enqueue.disabled = read().locked || unsaved;
+    enqueue.className = board.busy ? "btn-primary" : "btn-secondary";
+    if (!enqueue.hidden && board.busy && !read().locked) byId("taskGenerate").hidden = true;
+    byId("taskGenerate").className = flow.waiting(job) ? "btn-secondary" : "btn-primary";
     workspace.controls(editable, !!revision, renderControls);
-    byId("taskGenerate").disabled = disabled || unsaved ||
+    byId("taskGenerate").disabled = disabled || unsaved || enqueued ||
       (transcript && !(editing && byId("confirmTranscript").checked && byId("taskFeedback").value.trim()));
     byId("taskFeedback").disabled = sending;
     const hint = byId("actionHint");
     hint.classList.toggle("live", showFilesAction && direct);
     hint.textContent = unsaved && (editing || !generated) ? "请先保存或撤销 AI 设置更改。" :
-      transcript && (editing || !generated) ? "含图片或扫描件，请补充文字或切换引擎。" :
+      transcript && (editing || !generated) ? "请勾选并补充图中文字，或在 AI 设置中开启读图。" :
+      enqueued ? "可在队列查看进度。" :
+      flow.waiting(job) && (editing || !generated) ? "从头生成将替换已有进度。" :
+      board.busy && !enqueue.hidden && !read().locked ? "加入后将按顺序自动生成。" :
+      canType && imageNotice && !generated ? imageNotice :
       revision ? revisions.length ? "参考已选内容修改。" : "重新从要求和材料生成。" :
       editing ? "新版本会单独保存。" :
       generated && selected.files_changed ? "文件有变动，请重新定稿或生成。" :
@@ -520,7 +568,7 @@ const homework = (() => {
 
   function renderBoard(data) {
     const tasksChanged = !loaded || !data.tasks.length || board.running_id !== data.running_id ||
-      JSON.stringify(board.tasks) !== JSON.stringify(data.tasks);
+      JSON.stringify(board.tasks) !== JSON.stringify(data.tasks) || JSON.stringify(board.jobs) !== JSON.stringify(data.jobs);
     loaded = true;
     board = data;
     overview.render(data);
@@ -590,7 +638,7 @@ const homework = (() => {
   }
 
   async function action(name, task = null, feedback = "") {
-    if (sending || !loaded || (board.busy && name !== "cancel")) return;
+    if (sending || !loaded || (board.busy && !["cancel","enqueue","dequeue"].includes(name))) return;
     const current = ++generation;
     clearTimeout(refreshTimer);
     sending = true;
@@ -599,7 +647,8 @@ const homework = (() => {
     try {
       const api = window.pywebview.api;
       const response = name === "import" ? await api.homework_import(task.id, task.version, feedback) :
-        name.endsWith("_settings") ? await api.homework_action(name, byId("codexModel").value, byId("codexEffort").value, "") :
+        name.endsWith("_settings") ? await api.homework_action(name,
+          name === "api_settings" ? byId("apiModel").value.trim() : byId("codexModel").value, byId("codexEffort").value, "") :
         await api.homework_action(name, task?.id || "", task?.version || "", feedback);
       if (current !== generation) return;
       if (response.cancelled) return false;
@@ -640,9 +689,11 @@ const homework = (() => {
   byId("taskFolder").onclick = () => window.pywebview.api.open_folder(selected.folder);
   byId("reviewFiles").onclick = () => showSection("files");
   byId("taskSync").onclick = () => action("sync");
+  byId("enqueueTask").onclick = () => action("enqueue", selected);
   byId("taskBatch").onclick = () => {
     const tasks = matchingTasks().filter(filters[filter])
-      .filter(t => t.status === "ready" && t.kind === "homework" && t.can_generate !== false)
+      .filter(t => t.status === "ready" && t.kind === "homework" && t.can_generate !== false &&
+        !flow.active(jobFor(t)) && !flow.waiting(jobFor(t)))
       .map(t=>({...t, requiresText:needsText(t), effective_ai:taskAI(t)}));
     overview.batch(tasks,engineSummary(),items => action("prepare_selected",{id:items}));
   };
@@ -689,9 +740,10 @@ const homework = (() => {
       action("engine_" + e.target.value);
     }
   };
-  byId("codexModel").onchange = byId("codexEffort").onchange = e => {
+  byId("apiModel").oninput = byId("codexModel").onchange = byId("codexEffort").onchange = e => {
     modelDrafts.set(currentEngine(), {
-      model: byId("codexModel").value, effort: e.target.id === "codexEffort" ? e.target.value : ""
+      model: currentEngine() === "api" ? byId("apiModel").value : byId("codexModel").value,
+      effort: e.target.id === "codexModel" ? "" : byId("codexEffort").value
     });
     renderControls();
   };
@@ -704,7 +756,7 @@ const homework = (() => {
   byId("autoGenerate").onchange = e => {
     if (!e.target.checked) return action("auto_generate_off");
     e.target.checked = false;
-    overview.autoPrompt(engineSummary(),()=>action("auto_generate_on"));
+    overview.autoPrompt(routeLabel() || engineSummary(),()=>action("auto_generate_on"));
   };
   byId("taskEdit").onclick = () => {
     editing = !editing;
@@ -719,13 +771,14 @@ const homework = (() => {
   byId("confirmTranscript").onchange = renderControls;
   byId("taskGenerate").onclick = () => {
     const feedback = editing ? byId("taskFeedback").value.trim() : "";
+    const transcribed = !byId("transcriptRow").hidden && byId("confirmTranscript").checked;
     if (editing && selected.files.length) {
       const indices = workspace.baseFiles();
       return action("revise", selected, JSON.stringify({
-        feedback, indices, transcribed:needsText(selected,indices) && byId("confirmTranscript").checked
+        feedback, indices, transcribed
       }));
     }
-    return action(needsText(selected) ? "generate_text" : "generate", selected, feedback);
+    return action(transcribed ? "generate_text" : "generate", selected, feedback);
   };
   byId("taskSubmit").onclick = () => {
     const task = selected;
@@ -761,6 +814,8 @@ const homework = (() => {
     overview.reset();
     workspace.reset();
     workspace.policies(true);
+    flow.reset();
+    byId("apiModel").value = "";
     drafts.clear();
     pending.clear();
     for (const id of ["taskPreview","taskTitle","taskList","taskRequirements","taskCourse","taskCourseName",

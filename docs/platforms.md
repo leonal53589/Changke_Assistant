@@ -21,7 +21,7 @@ py -3.12 -m venv .venv
 
 Windows 依赖中包含用于离线 PDF 预览的 `pypdfium2`，安装包会一并携带渲染库。
 
-使用同一解释器运行 `.\.venv\Scripts\python.exe scripts\build_windows.py`。已激活虚拟环境时，也可以执行 `.\scripts\build_windows.bat`。构建目录为 `build\package-win-随机值\`。其中 `dist\ChangkeFetch\` 是可直接使用的便携版。若本机安装了 NSIS 3，脚本还会在构建目录中生成 SHA256SUMS 和 `ChangkeFetch_Setup_v1.5.0.exe`。安装器只写入当前用户的程序目录，卸载保留资料和会话文件。如需另用 Inno Setup，请在运行上述构建脚本后编译 scripts/installer.iss 并传入 `/DStage=构建目录绝对路径`。
+使用同一解释器运行 `.\.venv\Scripts\python.exe scripts\build_windows.py`。已激活虚拟环境时，也可以执行 `.\scripts\build_windows.bat`。构建目录为 `build\package-win-随机值\`。其中 `dist\ChangkeFetch\` 是可直接使用的便携版。若本机安装了 NSIS 3，脚本还会在构建目录中生成 SHA256SUMS 和 `ChangkeFetch_Setup_v1.6.0.exe`。安装器只写入当前用户的程序目录，卸载保留资料和会话文件。如需另用 Inno Setup，请在运行上述构建脚本后编译 scripts/installer.iss 并传入 `/DStage=构建目录绝对路径`。
 
 Windows PDF 读取优先使用 PATH 中的 `pdftotext.exe`。找不到时使用独立进程中的 pypdf，限制为 15 秒、1000 页和 4 MiB 文字输出。扫描件仍需自行核对图片。RAR 文字提取另需 `unrar.exe`。
 
@@ -40,7 +40,7 @@ python3 gui_app.py --check-runtime
 python3 gui_app.py
 ```
 
-执行 `bash scripts/build_deb.sh`，得到独立的 `build/package-linux-随机值/` 目录，内含 `dist/changke-fetch/`、准备打包的文件树、SHA256SUMS 和 `changke-fetch_1.5.0_架构.deb`。请在目标发行版和目标架构上构建，软件包要求系统 glibc 至少达到构建机的版本。PDF 文字提取和逐页预览分别使用 poppler-utils 的 `pdftotext`、`pdftoppm`，RAR 提取另需 `unrar`。
+执行 `bash scripts/build_deb.sh`，得到独立的 `build/package-linux-随机值/` 目录，内含 `dist/changke-fetch/`、准备打包的文件树、SHA256SUMS 和 `changke-fetch_1.6.0_架构.deb`。请在目标发行版和目标架构上构建，软件包要求系统 glibc 至少达到构建机的版本。PDF 文字提取和逐页预览分别使用 poppler-utils 的 `pdftotext`、`pdftoppm`，RAR 提取另需 `unrar`。
 
 ## 两个平台共用的设置
 
@@ -49,8 +49,9 @@ python3 gui_app.py
 - `CHANGKE_DATA_DIR` 可单独指定本机登录状态保存目录。设置后只使用指定位置的会话。打包版默认使用 Windows 的 `%APPDATA%\ChangkeFetch` 或 Linux 的 `$XDG_CONFIG_HOME/changke-fetch`（通常为 `~/.config/changke-fetch`），兼容旧版可写目录中的登录状态。
 - `CHANGKE_DOWNLOAD_DIR` 同时指定课程文件和待办工作区根目录。未设置时继续使用已有的项目下载目录或用户下载目录。更换位置不会自动迁移原始文件。请勿把用户数据目录设在构建目录下。
 - 使用 Codex 前先在当前系统用户下安装并登录 [Codex CLI](https://developers.openai.com/codex/cli/)。桌面未继承终端的 PATH 时，可将 `CHANGKE_CODEX_BIN` 设为绝对路径。Windows 支持原生 `codex.exe` 和 npm 的标准 `codex.cmd`，后者优先定位 npm 自带的原生程序，其次通过 `node.exe` 执行对应的 `codex.js`，不会运行批处理文件。不要在路径里附加命令行参数。
-- Windows 使用受限的 [Codex Windows 沙箱](https://developers.openai.com/codex/windows/)，优先使用 MXC，兼容配置为 elevated。若系统策略、CLI 版本或设备不支持所需的隔离条件，请检查本机沙箱配置。工作台不会自动改为不受限运行。可选的本地容器实验仅支持 Linux。
+- Windows 使用受限的 [Codex Windows 沙箱](https://developers.openai.com/codex/windows/)，优先使用 MXC，兼容配置为 elevated。若系统策略、CLI 版本或设备不支持所需的隔离条件，请检查本机沙箱配置。工作台不会自动改为不受限运行。其他引擎可在 Windows Docker Desktop 的 Linux 容器模式或 Linux Docker / Podman 上[运行实验](lab.md)。
 - 如需为 Codex 任务提供额外的 Python 依赖，可用 `CHANGKE_CODEX_PYTHON_ENV` 指向已安装依赖的独立 Conda 环境绝对路径。默认关闭，只应选择不含个人资料的可信环境。Linux 只读开放解释器和 lib 目录。Windows 只读开放 python.exe、对应的 Python 与 VC 运行库、Lib 及已有的 DLLs 和 Library/bin 目录。
+- [题图与扫描件](vision.md)介绍可选的原图输入及 Tesseract 安装检查。
 - [Gemini CLI 配置](gemini.md)介绍登录方式、模型和强度。
 - Linux 桌面提醒依赖系统通知服务和 `notify-send`，可安装 `libnotify-bin`。Windows 使用系统通知。请在系统设置中允许通知。
 
