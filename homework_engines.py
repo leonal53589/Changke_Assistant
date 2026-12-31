@@ -66,6 +66,49 @@ def check_images(engine, materials, description, transcribed, feedback):
         raise ValueError("当前引擎只读取文字，尚未调用模型。请核对并转录图片要求后再生成，或切换至 Codex 查看图片。")
 
 
+def _asker(engine, model, effort, api_key, cancel, *, probe=False, images=()):
+    """Bind one validated provider. The caller controls the prompt, output contract and stage."""
+    if engine == "deepseek":
+        return partial(homework_deepseek.ask, model=model, effort=effort, api_key=api_key,
+                       limit=2048 if probe else 16384)
+    if engine == "antigravity":
+        import homework_antigravity
+        if images:
+            raise ValueError("Antigravity CLI 仅支持文本，请先使用本地 OCR 或转录。")
+        return partial(homework_antigravity.ask, model=model, effort=effort, cancel=cancel)
+    if engine == "gemini":
+        import homework_gemini
+        ask = partial(homework_gemini.ask, model=model, effort=effort, cancel=cancel, api_key=api_key)
+        return partial(ask, images=images) if images else ask
+    raise ValueError("请选择受支持的引擎。")
+
+
+def annotate(*, engine, model, effort, system, task, api_key=None, cancel=None, progress=None) -> str:
+    """One batch of text edits. No report-writing prompt, materials, lab, retry or fallback."""
+    if cancel and cancel.is_set():
+        raise homework_codex.Cancelled()
+    if not isinstance(system, str) or not system.strip() or not isinstance(task, dict):
+        raise ValueError("批注请求格式无效。")
+    if engine == "codex":
+        model, effort = homework_models.validate(model, effort)
+        ask = partial(homework_codex.annotate, model=model, effort=effort, cancel=cancel)
+    elif engine == "api":
+        from homework_preferences import api_choice
+        model, effort = api_choice(model, effort)
+        ask = partial(homework_ai._chat, model=model, effort=effort)
+    else:
+        model, effort = validate(engine, model, effort)
+        ask = _asker(engine, model, effort, api_key, cancel)
+    if progress:
+        progress("正在按批注修改选中的文字")
+    if cancel and cancel.is_set():
+        raise homework_codex.Cancelled()
+    raw = ask(system=system, task=task)
+    if cancel and cancel.is_set():
+        raise homework_codex.Cancelled()
+    return raw
+
+
 def generate(*, engine, model, effort, api_key=None, cancel=None, progress=None, probe=False,
              transcribed=False, images=(), vision_covered=(), **args):
     model, effort = validate(engine, model, effort)
@@ -73,19 +116,7 @@ def generate(*, engine, model, effort, api_key=None, cancel=None, progress=None,
                  "" if vision_covered else args["description"], transcribed, args.get("feedback", ""))
     if transcribed:
         args["materials"] = [p for p in args["materials"] if not has_images([p])]
-    if engine == "deepseek":
-        ask = partial(homework_deepseek.ask, model=model, effort=effort, api_key=api_key,
-                      limit=2048 if probe else 16384)
-    elif engine == "antigravity":
-        import homework_antigravity
-        if images:
-            raise ValueError("Antigravity CLI 仅支持文本，请先使用本地 OCR 或转录。")
-        ask = partial(homework_antigravity.ask, model=model, effort=effort, cancel=cancel)
-    else:
-        import homework_gemini
-        ask = partial(homework_gemini.ask, model=model, effort=effort, cancel=cancel, api_key=api_key)
-        if images:
-            ask = partial(ask, images=images)
+    ask = _asker(engine, model, effort, api_key, cancel, probe=probe, images=images)
     if progress:
         progress(label(engine, model, effort) + " 正在生成")
     start = time.monotonic()

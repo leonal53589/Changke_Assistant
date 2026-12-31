@@ -21,6 +21,8 @@ from config import AUTH_STATE_FILE, BASE_URL, DEFAULT_DOWNLOAD_DIR
 from dashboard import Reminders, calendar_bytes, diagnostics, enrich
 from downloader import Downloader
 from homework_service import HomeworkService
+import homework_skill_library
+from homework_workflow import message
 from homework_lms import CST, HomeworkLMS
 from tronclass_client import Course, TronClassClient
 
@@ -159,6 +161,48 @@ class JSApi:
         if action == "import_files":
             return {"success": False, "error": "请通过系统文件选择器导入。"}
         return self._homework.action(action, task_id, version, feedback)
+
+    def _account_call(self, method, *args):
+        service = self._homework
+        if not service:
+            return {"success": False, "error": "请先登录。"}
+        try:
+            result = method(service, *args)
+            if service is not self._homework:
+                return {"success": False, "error": "登录账号已变化，请重新选择。"}
+            return result
+        except homework_skill_library.Stale as exc:
+            return {"success": False, "error": str(exc), "stale": True}
+        except Exception as exc:
+            return {"success": False, "error": message(exc)}
+
+    def homework_skills(self):
+        return self._account_call(HomeworkService.skills)
+
+    def homework_skill_preview(self, revision, kind, value):
+        def choose(folder):
+            if not self._window:
+                raise ValueError("请在桌面端选择文件。")
+            if hasattr(webview, "FileDialog"):
+                dialog = webview.FileDialog.FOLDER if folder else webview.FileDialog.OPEN
+            else:
+                dialog = webview.FOLDER_DIALOG if folder else webview.OPEN_DIALOG
+            selected = self._window.create_file_dialog(dialog, allow_multiple=False)
+            if selected:
+                return Path(selected if isinstance(selected, str) else selected[0])
+        return self._account_call(HomeworkService.skill_preview, revision, kind, value, choose)
+
+    def homework_skill_change(self, revision, action, payload):
+        return self._account_call(HomeworkService.skill_change, revision, action, payload)
+
+    def homework_annotation_document(self, task_id, version, index=-1, member=""):
+        return self._account_call(HomeworkService.annotation_document, task_id, version, index, member)
+
+    def homework_suggest(self, task_id, version, payload):
+        return self._account_call(HomeworkService.suggest, task_id, version, payload)
+
+    def homework_accept_annotations(self, task_id, version, token, ids):
+        return self._account_call(HomeworkService.accept_annotations, task_id, version, token, ids)
 
     def homework_import(self, task_id, version, kind):
         """Only the native dialog can grant access to files outside an assignment."""

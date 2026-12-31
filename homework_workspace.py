@@ -370,6 +370,8 @@ def _final(root, task, paths):
         output.append((Path(path.name), data))
     version, names = _snapshot(folder, "files", output)
     note = f"已保存 {len(names)} 份最终文件，仅在本机保存，尚未提交。"
+    task.pop("before_conflict", None)
+    task.pop("edited_report", None)
     task.update(history=_history(task, root), files=names, version=version, finalized=True,
                 hashes={p.name: sha256(data).hexdigest() for p, data in output}, runs=[],
                 preview="最终清单\n" + "\n".join(p.name for p, _ in output),

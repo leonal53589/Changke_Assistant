@@ -19,6 +19,10 @@ def regular(path):
     """State indexes, payloads and lock targets must not alias another file."""
     try:
         info = path.lstat()
+        # A concurrent atomic replace can unlink the inode found by lstat
+        # before the kernel reads its link count. Check the new name afresh.
+        if info.st_nlink == 0 and stat.S_ISREG(info.st_mode):
+            info = path.lstat()
     except FileNotFoundError:
         return False
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
@@ -82,13 +86,18 @@ class Store:
             self._save(rows)
             return job
 
-    def rebind(self, task, version):
-        """Carry a saved checkpoint across metadata-only changes, never start work."""
+    def rebind(self, task, version, *, report_runs=None):
+        """Carry a matching checkpoint across metadata or prose changes, never start work."""
         with self.lock:
             rows = self.read()
             row = rows.get(task["id"])
             if (row and row["version"] == task["version"]
                     and row["status"] in ("paused", "failed", "done")):
+                if report_runs is not None:
+                    if row["status"] != "done":
+                        return
+                    if row.get("runs") == task.get("runs"):
+                        row["runs"] = report_runs
                 row["version"] = version
                 self._save(rows)
 
@@ -205,8 +214,9 @@ class Job:
             self.store._save(rows)
             self.row = row
 
-    def start(self, *, reuse=False, options=None):
-        changes = dict(status="running", attempt=self.row["attempt"] + 1, stage="核对资料", message="")
+    def start(self, *, reuse=False, options=None, writing=None):
+        changes = dict(status="running", attempt=self.row["attempt"] + 1, stage="核对资料", message="",
+                       writing=writing)
         if reuse:
             changes.update(draft="", reuse=True, options=self.write(options), report_repairs=0, repair_attempts=0)
         self.update(**changes)

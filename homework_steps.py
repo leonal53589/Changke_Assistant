@@ -82,7 +82,6 @@ def draft(task, materials, checks, ask, *, probe, job, image, repairs, cancel, r
                 raise ValueError("实际装入的数据已变化，不能继续原实验。")
             job.update(inputs=manifest)
     rule = verify.infer(task, inputs)
-    task.pop("requirements_text", None)  # The same guide is already included in context.
     if enabled:
         task["environment"] = image if image == "local-python" else "container"
     if rule:

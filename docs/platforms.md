@@ -21,7 +21,7 @@ py -3.12 -m venv .venv
 
 Windows 依赖中包含用于离线 PDF 预览的 `pypdfium2`，安装包会一并携带渲染库。
 
-使用同一解释器运行 `.\.venv\Scripts\python.exe scripts\build_windows.py`。已激活虚拟环境时，也可以执行 `.\scripts\build_windows.bat`。构建目录为 `build\package-win-随机值\`。其中 `dist\ChangkeFetch\` 是可直接使用的便携版。若本机安装了 NSIS 3，脚本还会在构建目录中生成 SHA256SUMS 和 `ChangkeFetch_Setup_v1.7.0.exe`。安装器只写入当前用户的程序目录，卸载保留资料和会话文件。如需另用 Inno Setup，请在运行上述构建脚本后编译 scripts/installer.iss 并传入 `/DStage=构建目录绝对路径`。
+使用同一解释器运行 `.\.venv\Scripts\python.exe scripts\build_windows.py`。已激活虚拟环境时，也可以执行 `.\scripts\build_windows.bat`。构建目录为 `build\package-win-随机值\`。其中 `dist\ChangkeFetch\` 是可直接使用的便携版。若本机安装了 NSIS 3，脚本还会在构建目录中生成 SHA256SUMS 和 `ChangkeFetch_Setup_v1.8.0.exe`。安装器只写入当前用户的程序目录，卸载保留资料和会话文件。如需另用 Inno Setup，请在运行上述构建脚本后编译 scripts/installer.iss 并传入 `/DStage=构建目录绝对路径`。
 
 Windows PDF 读取优先使用 PATH 中的 `pdftotext.exe`。找不到时使用独立进程中的 pypdf，限制为 15 秒、1000 页和 4 MiB 文字输出。扫描件仍需自行核对图片。RAR 文字提取另需 `unrar.exe`。
 
@@ -40,7 +40,7 @@ python3 gui_app.py --check-runtime
 python3 gui_app.py
 ```
 
-执行 `bash scripts/build_deb.sh`，得到独立的 `build/package-linux-随机值/` 目录，内含 `dist/changke-fetch/`、准备打包的文件树、SHA256SUMS 和 `changke-fetch_1.7.0_架构.deb`。请在目标发行版和目标架构上构建，软件包要求系统 glibc 至少达到构建机的版本。PDF 文字提取和逐页预览分别使用 poppler-utils 的 `pdftotext`、`pdftoppm`，RAR 提取另需 `unrar`。
+执行 `bash scripts/build_deb.sh`，得到独立的 `build/package-linux-随机值/` 目录，内含 `dist/changke-fetch/`、准备打包的文件树、SHA256SUMS 和 `changke-fetch_1.8.0_架构.deb`。请在目标发行版和目标架构上构建，软件包要求系统 glibc 至少达到构建机的版本。PDF 文字提取和逐页预览分别使用 poppler-utils 的 `pdftotext`、`pdftoppm`，RAR 提取另需 `unrar`。
 
 ## 两个平台共用的设置
 

@@ -1,7 +1,7 @@
 // All paths sent back to Python are opaque indexes into this task + version.
 // File selection itself is handled by the platform's native file picker.
 function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines, selectOptions, effortLabel,
-  showSection, jobFor, jobLabel, apiEfforts}) {
+  showSection, jobFor, jobLabel, apiEfforts, annotations}) {
   const $ = id => document.getElementById(id);
   const dlg = $("workDialog"), body = $("workBody"), apply = $("workApply"), hint = $("workHint");
   const nameOf = path => path.split(/[\\/]/).pop();
@@ -290,6 +290,12 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
     const pageBody = text("div","","file-page");
     viewport.append(pageBody);
     body.append(tools,viewport);
+    if (group === "files" && annotations.eligible(task, path)) {
+      const annotate = button("批注修改", () => annotations.open(task, index, pageBody), "btn-sm annotate");
+      annotate.setAttribute("aria-haspopup", "dialog");
+      annotate.onmousedown = event => event.preventDefault();
+      tools.append(annotate);
+    }
     let page = 1, total = 1, scale = 1;
     function zoom(by) {
       scale = Math.round((scale+by)*10)/10;
@@ -365,6 +371,11 @@ function studentWorkspace({read, text, icon, formatDate, action, taskAI, engines
       const see = button("预览",()=>preview(task,group,index),"btn-sm file-view");
       see.setAttribute("aria-haspopup","dialog");
       row.append(fileLabel(path, group),see);
+      if (group === "files" && annotations.eligible(task, path)) {
+        const annotate = button("批注", () => annotations.open(task, index), "btn-sm annotate");
+        annotate.setAttribute("aria-haspopup", "dialog");
+        row.append(annotate);
+      }
       const folders = path.split(/[\\/]/).slice(0,-1);
       if (task.folder && folders.length) {
         row.append(button("定位",()=>window.pywebview.api.open_folder([task.folder,...folders].join("/")), "btn-sm"));

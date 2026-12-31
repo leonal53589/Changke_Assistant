@@ -27,6 +27,7 @@ downloads/**
 荔园畅课下载/
 Changke_Downloads/
 .tasks.json
+.skills.json
 .workflow.lock
 .reminders.json
 .reminders.lock

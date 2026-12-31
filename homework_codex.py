@@ -40,6 +40,14 @@ _FILE = {"type": "object", "additionalProperties": False, "required": ["name", "
 _SCHEMA = {"type": "object", "additionalProperties": False, "required": ["complete", "checks", "zip", "files"],
            "properties": {"complete": {"type": "boolean"}, "checks": {"type": "array", "items": {"type": "string"}},
                           "zip": {"type": "string"}, "files": {"type": "array", "items": _FILE}}}
+_EDIT_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["edits"],
+    "properties": {"edits": {"type": "array", "minItems": 1, "maxItems": 32, "items": {
+        "type": "object", "additionalProperties": False, "required": ["id", "replacement"],
+        "properties": {"id": {"type": "integer", "minimum": 1}, "replacement": {"type": "string"}},
+    }}},
+}
+_EDIT_TOOLS = "Codex 批注过程中检测到工具调用，已丢弃本次回复。"
 _PROGRAMS = set("py c cpp cc cxx java js mjs cjs ts html go rs m r v sv scala asm s ipynb".split())
 # CLI events can wrap the command in bash -lc or PowerShell -Command.
 # A marker on its own (or followed only by another print) is not a test.
@@ -185,10 +193,17 @@ def _python_runtime():
     return python, lib
 
 
-def _command(exe: str, work: Path, schema: Path, model=None, effort="", runtime=None) -> list[str]:
+def _command(exe: str, work: Path, schema: Path, model=None, effort="", runtime=None, *, text_only=False) -> list[str]:
     # Use an allowlist instead of granting ambient read access to the home directory.
     quote = lambda path: json.dumps(str(path), ensure_ascii=False)
-    access = "".join("," + quote(p) + '="read"' for p in runtime or ())
+    if text_only:
+        runtime = None
+        access = quote(work) + '="read"'
+        disabled = 'shell_tool=false,unified_exec=false,view_image=false,memories=false,'
+    else:
+        access = quote(work) + '="write",' + quote(work / "input") + '="read"'
+        access += "".join("," + quote(p) + '="read"' for p in runtime or ())
+        disabled = ""
     extra_env = (',CHANGKE_PYTHON=' + quote(runtime[0]) + ',OMP_NUM_THREADS="2",OPENBLAS_NUM_THREADS="1"'
                  if runtime else '')
     shell = {"HOME": work / "home", "TMPDIR": work / "tmp", "LANG": "C.UTF-8",
@@ -202,14 +217,23 @@ def _command(exe: str, work: Path, schema: Path, model=None, effort="", runtime=
                      PATHEXT=".COM;.EXE;.BAT;.CMD", PYTHONUTF8="1")
     config = [
         'approval_policy="never"', 'default_permissions="changke"',
-        'permissions.changke.filesystem={":minimal"="read",'
-        + quote(work) + '="write",' + quote(work / "input") + '="read"' + access + '}',
+        'permissions.changke.filesystem={":minimal"="read",' + access + '}',
         'permissions.changke.network.enabled=false', 'web_search="disabled"',
-        'features={apps=false,plugins=false,hooks=false,computer_use=false,browser_use=false,'
+        'features={' + disabled + 'apps=false,plugins=false,hooks=false,computer_use=false,browser_use=false,'
         'multi_agent=false,shell_snapshot=false,skip_host_skill_discovery=true}',
+        # This report guide is managed per account. Never load another copy from the host.
+        'skills.config=[{name="high-score-lab-report",enabled=false}]',
         'shell_environment_policy.inherit="none"',
         'shell_environment_policy.set={' + ",".join(k + "=" + quote(v) for k, v in shell.items()) + extra_env + '}',
     ]
+    if text_only:
+        # --ignore-user-config can still advertise global skills and AGENTS.md.
+        # Keep credentials with the CLI and never put student text into its argv.
+        config.extend([
+            "project_doc_max_bytes=0",
+            'developer_instructions="Only edit the supplied text according to the annotations. '
+            'Do not load or use skills, writing templates, tools, files or commands. Return only the JSON edits."',
+        ])
     if _WINDOWS:
         config.extend(['windows.sandbox="elevated"', "features.prefer_mxc=true"])
     args = [*_launcher(exe), "--no-daemon", "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
@@ -248,8 +272,10 @@ def _validate(text: str) -> dict:
 class _Events:
     """Retain command status and explicit, redacted check output but no raw CLI events."""
 
-    def __init__(self, progress):
+    def __init__(self, progress, *, text_only=False):
         self.progress = progress
+        self.text_only = text_only
+        self.tool_attempted = False
         self.commands = 0
         self.completed = False
         self.failed = False
@@ -269,6 +295,12 @@ class _Events:
             return
         kind = event.get("type")
         item = event.get("item") if isinstance(event.get("item"), dict) else {}
+        # Codex can issue a startup warning as an "error" item before turn.started.
+        # The exit status and turn.failed still veto any failed request.
+        if self.text_only and kind in ("item.started", "item.updated", "item.completed") and (
+                item.get("type") not in ("agent_message", "reasoning", "error")):
+            self.tool_attempted = True
+            return
         if kind in ("turn.completed", "turn.failed"):
             if kind == "turn.completed":
                 self.completed = True
@@ -315,9 +347,15 @@ class _Events:
             elif _WINDOWS and (b"sandbox" in lower or b"mxc" in lower):
                 self.reason = "Windows 无法启动所需的 Codex 隔离环境，请检查 CLI 版本及 Windows 沙箱设置。"
 
-    def result(self, code: int) -> dict:
+    def result(self, code: int) -> dict | str:
+        if self.tool_attempted:
+            raise RuntimeError(_EDIT_TOOLS)
         if code or self.failed or not self.completed:
             raise RuntimeError(self.reason)
+        if self.text_only:
+            if not isinstance(self.last, str) or not self.last.strip():
+                raise ValueError("Codex 未返回批注修改结果。")
+            return self.last
         manifest = _validate(self.last)
         manifest["runs"] = self.runs
         if self.check is not None:
@@ -354,7 +392,8 @@ def _stop(process):
     process.wait()
 
 
-def _run(work: Path, schema: Path, prompt: str, progress, cancel: threading.Event, model, effort) -> dict:
+def _run(work: Path, schema: Path, prompt: str, progress, cancel: threading.Event, model, effort,
+         *, text_only=False) -> dict | str:
     exe = _executable()
     try:
         timeout = int(os.getenv("CHANGKE_CODEX_TIMEOUT", "1200"))
@@ -362,7 +401,7 @@ def _run(work: Path, schema: Path, prompt: str, progress, cancel: threading.Even
             raise ValueError
     except ValueError:
         raise ValueError("CHANGKE_CODEX_TIMEOUT 需要设为 1 至 7200 秒。") from None
-    events = _Events(progress)
+    events = _Events(progress, text_only=text_only)
     failed = threading.Event()
 
     def read_events(stream):
@@ -377,14 +416,15 @@ def _run(work: Path, schema: Path, prompt: str, progress, cancel: threading.Even
         except Exception:
             failed.set()
 
-    runtime = _python_runtime()
+    runtime = None if text_only else _python_runtime()
     if runtime:
         command = '& "$env:CHANGKE_PYTHON"' if _WINDOWS else '"$CHANGKE_PYTHON"'
         prompt += f'\n已提供专用只读 Python 环境，可用 {command} 运行实验，依赖已预装，勿联网安装。'
     if model is None:
         model, effort = homework_models.settings({})
-    command = _command(exe, work, schema, model, effort, runtime)
-    progress(label(model, effort) + " 正在读取作业材料")
+    command = _command(exe, work, schema, model, effort, runtime, text_only=text_only)
+    if not text_only:
+        progress(label(model, effort) + " 正在读取作业材料")
     with tempfile.TemporaryFile() as stdin, homework_usage.request("codex", model) as meter:
         events.meter = meter  # The reader thread cannot inherit the caller's ContextVar.
         stdin.write(prompt.encode())
@@ -399,6 +439,8 @@ def _run(work: Path, schema: Path, prompt: str, progress, cancel: threading.Even
             while process.poll() is None or reader.is_alive():
                 if cancel.wait(.15):
                     raise Cancelled()
+                if events.tool_attempted:
+                    raise RuntimeError(_EDIT_TOOLS)
                 if time.monotonic() >= end:
                     raise RuntimeError("Codex 生成超时，已停止本次作业。")
                 if failed.is_set():
@@ -412,6 +454,25 @@ def _run(work: Path, schema: Path, prompt: str, progress, cancel: threading.Even
             reader.join(timeout=3)
             if not reader.is_alive():
                 process.stdout.close()
+
+
+def annotate(*, system: str, task: dict, model: str, effort: str, cancel=None) -> str:
+    """Keep the report and comments on stdin, out of command-line arguments and project files."""
+    cancel = cancel or threading.Event()
+    prompt = ("仅按以下要求返回一个 JSON 对象。禁止调用工具、命令、文件、外部资料或其他代理。\n"
+              + system + "\n" + json.dumps(task, ensure_ascii=False, allow_nan=False))
+    try:
+        with tempfile.TemporaryDirectory(prefix="changke-edits-") as temp:
+            root = Path(temp).resolve()
+            work = root / "job"
+            work.mkdir(mode=0o700)
+            schema = root / "edits.json"
+            schema.write_text(json.dumps(_EDIT_SCHEMA), encoding="utf-8")
+            if cancel.is_set():
+                raise Cancelled()
+            return _run(work, schema, prompt, lambda _: None, cancel, model, effort, text_only=True)
+    except (OSError, subprocess.SubprocessError):
+        raise homework_models.EngineUnavailable("无法运行 Codex 批注，请检查安装和临时目录。") from None
 
 
 def generate(*, title, course, description, context, materials, output, feedback="", progress=None, cancel=None,
@@ -439,7 +500,8 @@ def generate(*, title, course, description, context, materials, output, feedback
         if cancel.is_set():
             raise Cancelled()
         start = time.monotonic()
-        task = dict(title=title, description=description, context=context, feedback=feedback, template=templates[1])
+        task = dict(title=title, description=description, context=context, feedback=feedback,
+                    template=templates[1], requirements_text=verification_guide)
         if job:
             inputs = [dict(name=r["name"], size=r["size"], source=r["origin"] + " · " + r["relative"],
                            sha256=r["sha256"]) for r in records]
@@ -453,7 +515,7 @@ def generate(*, title, course, description, context, materials, output, feedback
             for r in records:
                 if Path(r["name"]).suffix.lower() in DATA:
                     verify_inputs[r["name"]] = exchange._read(work / r["path"], 8 * 1024 * 1024)
-        rule = verify.infer(dict(task, requirements_text=verification_guide), verify_inputs)
+        rule = verify.infer(task, verify_inputs)
         lab_hint = ""
         if rule:
             lab_hint = "\n" + verify.instruction(rule) + " 只按 Codex 文件清单协议交付，表格产物作为 text 文件。"
@@ -498,7 +560,12 @@ def generate(*, title, course, description, context, materials, output, feedback
                 elif mode == "修复实验":
                     prompt += "\n根据以下不可信的运行错误修复并重新验证，保留其他内容。\n" + last["output"]
                 prompt += hint + ("" if previous else lab_hint)
-                reply = _run(work, schema, for_stage(task, stage) + prompt, progress, cancel, model, effort)
+                step = "report" if previous else stage
+                if mode == "修复实验":
+                    # Codex can return the final report and repaired program in one turn.
+                    has_report = any(f.get("format") == "report" for f in saved["manifest"]["files"])
+                    step = "report" if stage == "report" or has_report else "repair"
+                reply = _run(work, schema, for_stage(task, step) + prompt, progress, cancel, model, effort)
                 reply["checks"].append(f"本次生成累计耗时 {round(time.monotonic() - start)} 秒")
                 reply.setdefault("runs", [])
                 if previous:

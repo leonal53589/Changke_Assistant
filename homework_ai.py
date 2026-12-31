@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 from functools import partial
+from hashlib import sha256
 import json
 import os
 import re
@@ -143,7 +144,9 @@ def _ask(task: dict, ask=None, *, stage=None) -> dict:
             mode += "\n此次复用上次实验，只需返回新报告。助手按 retained 自动保留原有源码、产物和打包方式。"
     else:
         mode = "\n没有运行环境，禁止声称已运行。"
-    raw = (ask or _chat)(system=for_stage(task, stage) + _SYSTEM + mode, task=task)
+    # Attachment-only requirements inform stage selection, but are already in context.
+    system = for_stage(task, stage) + _SYSTEM + mode
+    raw = (ask or _chat)(system=system, task={k: v for k, v in task.items() if k != "requirements_text"})
     try:
         if not isinstance(raw, str) or len(raw) > 1_000_000:
             raise ValueError
@@ -544,7 +547,7 @@ def generate(*, title: str, course: str, description: str, materials: list[Path]
     project = task.get("experiment", {}).get("project", {}).get("files", {})
     if "retained" in task:
         data = homework_steps.merge_delivery(data, task["retained"], project, artifacts)
-    files, preview, image_issues = {}, [], []
+    files, preview, image_issues, pdf_sources = {}, [], [], {}
     for item in data["files"]:
         name = item.get("name")
         parts = name.split("/") if data.get("zip") and isinstance(name, str) else [name]
@@ -573,6 +576,8 @@ def generate(*, title: str, course: str, description: str, materials: list[Path]
         else:
             content = item.get("content")
             files[name] = _render(name, content, images=figures, warnings=image_issues)
+            if Path(name).suffix.lower() == ".pdf":
+                pdf_sources[sha256(files[name]).hexdigest()] = content
         preview.append(f"【{name}】\n{content}")
     if image_issues:
         checks.extend(image_issues)
@@ -619,5 +624,5 @@ def generate(*, title: str, course: str, description: str, materials: list[Path]
         preview.append(record)
         if job and files and data["complete"] and "retained" not in task:
             job.checkpoint("retained", homework_steps.retain_delivery(data, project, artifacts))
-    return {"files": paths, "preview": "\n\n".join(preview), "runs": runs,
+    return {"files": paths, "preview": "\n\n".join(preview), "runs": runs, "pdf_sources": pdf_sources,
             "checks": checks, "complete": bool(files) and data["complete"]}

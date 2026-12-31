@@ -7,6 +7,8 @@
   <link rel="stylesheet" href="tasks.css">
   <link rel="stylesheet" href="overview.css">
   <link rel="stylesheet" href="workspace.css">
+  <link rel="stylesheet" href="annotations.css">
+  <link rel="stylesheet" href="skills.css">
 </head>
 <body>
   <svg class="sprites" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -214,7 +216,13 @@
               <div id="lastFailure" class="task-notice" hidden></div>
               <div id="taskMessage" class="task-notice" hidden></div>
               <div id="taskReport">
-                <p id="taskVersion" hidden></p>
+                <div class="row report-tools">
+                  <p id="taskVersion" hidden></p>
+                  <button id="annotationOpen" aria-haspopup="dialog" aria-controls="annotationDialog" class="btn-sm annotate" hidden>
+                    <svg class="icon" viewBox="0 0 24 24"><path d="M20 15a3 3 0 0 1-3 3h-7l-6 4V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3zM8 8h8m-8 5h5"/></svg>
+                    <span>批注修改</span>
+                  </button>
+                </div>
                 <details id="taskChecks">
                   <summary>生成提示</summary>
                   <ul></ul>
@@ -402,6 +410,11 @@
         </section>
         <p id="engineGuide"></p>
       </section>
+      <button id="skillsOpen" aria-controls="skillsDialog" aria-haspopup="dialog" disabled>
+        <svg class="icon" viewBox="0 0 24 24"><use href="#book"/></svg>
+        <span><b>总提示词与 Skills</b><small>设置写作偏好，管理高分实验报告和自定义 Skill</small></span>
+        <svg class="icon" viewBox="0 0 24 24"><use href="#arrow"/></svg>
+      </button>
       <label class="auto-switch engine-auto">
         <span><b>默认同步后自动生成</b><small>开启后立即同步，按各课程策略生成。关闭或切换引擎会暂停自动生成。含个人材料的作业须单独生成。</small></span>
         <input id="autoGenerate" type="checkbox" role="switch">
@@ -489,10 +502,99 @@
         </details>
       </section>
       <div class="engine-note">
-        <p>按任务阶段加载所需 Skill，撰写实验报告时启用「高分实验报告」。</p>
         <p>生成时会把作业资料和补充要求发送给所选引擎，测试连接只发送一道固定小题。两者均消耗额度。</p>
       </div>
     </div>
+  </dialog>
+  <dialog id="skillsDialog" class="shell" aria-labelledby="skillsTitle">
+    <div class="row shell-title">
+      <svg class="icon" viewBox="0 0 24 24"><use href="#book"/></svg>
+      <h2 id="skillsTitle">总提示词与 Skills</h2>
+      <button id="skillsClose" class="btn-sm" aria-label="关闭提示词设置">
+        <svg class="icon" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>
+      </button>
+    </div>
+    <p id="skillsBusy" role="status" hidden>正在处理其他任务，完成后可保存设置。</p>
+    <div id="skillsFeedback" class="row" hidden>
+      <span id="skillsMessage" role="status"></span>
+      <button id="skillsReload" class="btn-secondary btn-sm" hidden>重新加载</button>
+    </div>
+    <div id="skillsBody" class="scroll">
+      <fieldset id="skillsLibrary" hidden>
+        <div class="row skills-heading">
+          <h3><label for="skillsPrompt">总提示词</label></h3>
+          <small>所有引擎 · 整个生成流程</small>
+          <small id="skillsPromptCount"></small>
+        </div>
+        <textarea id="skillsPrompt" maxlength="8000" spellcheck="false" placeholder="例如，使用第一人称，先写结论再解释依据。遇到缺失数据时注明原因。"></textarea>
+        <div class="row skills-actions">
+          <small id="skillsPromptState"></small>
+          <button id="skillsClear" class="btn-sm">清空</button>
+          <button id="skillsPromptSave" class="btn-primary btn-sm">保存总提示词</button>
+        </div>
+        <div class="row skills-heading">
+          <h3>我的 Skills</h3><small id="skillsCount"></small>
+          <button id="skillsRestore" class="btn-sm" hidden>恢复高分实验报告</button>
+        </div>
+        <div class="row skills-tools">
+          <button id="skillsCreate" class="btn-primary btn-sm">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>手写 Skill
+          </button>
+          <button id="skillsFile" class="btn-secondary btn-sm" title="选择 .md、.txt 或 .zip 文件">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M14 3H5v18h14V8l-5-5v5h5M9 12h6M9 16h5"/></svg>导入文件
+          </button>
+          <button id="skillsFolder" class="btn-secondary btn-sm">
+            <svg class="icon" viewBox="0 0 24 24"><use href="#folder"/></svg>导入文件夹
+          </button>
+          <button id="skillsGithub" class="btn-secondary btn-sm" aria-controls="skillsLinkPanel" aria-expanded="false">
+            <svg class="icon" viewBox="0 0 24 24"><use href="#download"/></svg>从 GitHub 安装
+          </button>
+        </div>
+        <div id="skillsLinkPanel" hidden>
+          <label for="skillsLink">GitHub 公开仓库、目录或文件链接</label>
+          <div class="row">
+            <input id="skillsLink" type="url" placeholder="https://github.com/作者/仓库" autocomplete="off" spellcheck="false">
+            <button id="skillsFetch" class="btn-primary btn-sm">获取预览</button>
+          </div>
+        </div>
+        <small class="skills-hint">支持 .md、.txt、.zip 和含 SKILL.md 的文件夹。仅导入文本，不执行脚本。请先检查内容再安装。</small>
+        <ul id="skillsList"></ul>
+      </fieldset>
+      <fieldset id="skillEditor" hidden>
+        <div class="row skills-heading">
+          <h3><label for="skillName">名称</label></h3>
+          <label class="auto-switch"><input id="skillEnabled" type="checkbox" role="switch">启用</label>
+        </div>
+        <input id="skillName" maxlength="80" placeholder="例如，实验数据分析" autocomplete="off">
+        <small id="skillSource"></small>
+        <div class="row skills-heading">
+          <h3><label for="skillText">提示词内容</label></h3>
+          <small id="skillTextCount"></small>
+        </div>
+        <textarea id="skillText" maxlength="40000" spellcheck="false" placeholder="描述希望 AI 遵守的写作规则、分析步骤或输出格式。"></textarea>
+        <div class="row skills-options">
+          <label for="skillScope">适用阶段</label>
+          <select id="skillScope">
+            <option value="report">仅撰写报告</option>
+            <option value="all">整个生成流程</option>
+          </select>
+        </div>
+        <div class="row skills-options">
+          <span id="skillEngineLabel">适用引擎</span>
+          <div id="skillEngines" role="group" aria-labelledby="skillEngineLabel"></div>
+        </div>
+      </fieldset>
+    </div>
+    <div id="skillControls" class="row" hidden>
+      <small>每个引擎启用的 Skill 合计最多 60,000 字</small>
+      <button id="skillBack" class="btn-secondary">返回列表</button>
+      <button id="skillSave" class="btn-primary">保存 Skill</button>
+    </div>
+    <div class="shell-footer">设置按账号保存在本机，不上传学校。生成时，总提示词和适用的 Skill 会发给所选模型。请勿填写密钥。批注修改和测试连接均不使用这些内容。</div>
+  </dialog>
+  <dialog id="skillsConfirm" class="shell" aria-labelledby="skillsQuestion">
+    <h3 id="skillsQuestion"></h3>
+    <div class="row"><button id="skillsCancel" class="btn-secondary" autofocus>取消</button><button id="skillsProceed">删除</button></div>
   </dialog>
   <div id="toast" role="status"></div>
   <dialog id="queueDialog" class="shell" aria-labelledby="queueTitle">
@@ -518,6 +620,44 @@
       <button class="btn-primary" id="workApply">确定</button>
     </div>
   </dialog>
+
+  <dialog id="annotationDialog" class="shell" aria-labelledby="annotationTitle">
+    <div class="row shell-title">
+      <h2 id="annotationTitle">批注修改</h2>
+      <select id="annotationFile" aria-label="选择批注文档"></select>
+      <span id="annotationModel"></span>
+      <button class="btn-sm" id="annotationClose" aria-label="关闭批注">×</button>
+    </div>
+    <div class="annotation-main">
+      <div class="annotation-paper">
+        <div class="row annotation-heading">
+          <h3>报告原文</h3>
+          <span id="annotationHelp">选中要改的词句，添加批注</span>
+          <button class="btn-sm annotate" id="annotationAdd" disabled>＋ 添加批注</button>
+        </div>
+        <div class="scroll" id="annotationScroll">
+          <div id="annotationText" tabindex="0" aria-describedby="annotationHelp"></div>
+        </div>
+      </div>
+      <div class="annotation-side">
+        <div class="row annotation-heading">
+          <h3 id="annotationCount">我的批注</h3>
+          <button class="btn-sm" id="annotationToggle" hidden></button>
+        </div>
+        <div id="annotationList" class="scroll" aria-labelledby="annotationCount"></div>
+      </div>
+    </div>
+    <div class="row annotation-footer">
+      <div>
+        <p id="annotationStatus" role="status"></p>
+        <p id="annotationPrivacy"></p>
+      </div>
+      <button class="btn-secondary" id="annotationCancel" hidden>取消请求</button>
+      <button class="btn-primary" id="annotationSend" disabled>发送批注</button>
+      <button class="btn-primary" id="annotationAccept" hidden>另存为新版本</button>
+    </div>
+  </dialog>
+  <button class="btn-primary btn-sm" id="annotationPopup" hidden>＋ 添加批注</button>
 
   <dialog id="manage" class="shell">
     <div class="row shell-title"><h2 id="manageTitle">账号与设置</h2><button class="btn-sm" data-close aria-label="关闭">×</button></div>
@@ -806,6 +946,8 @@
   <script src="overview.js"></script>
   <script src="workspace.js"></script>
   <script src="flow.js"></script>
+  <script src="annotations.js"></script>
+  <script src="skills.js"></script>
   <script src="tasks.js"></script>
 </body>
 </html>

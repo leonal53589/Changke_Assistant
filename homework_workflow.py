@@ -26,6 +26,7 @@ import homework_engines
 import homework_evidence
 import homework_preferences as preferences
 import homework_skill
+import homework_skill_library
 import homework_workspace as workspace
 from downloader import ManifestManager
 from homework_lms import CST, Assignment, HomeworkLMS, LiveSubmission, delivery_limit, fingerprint, number
@@ -125,7 +126,8 @@ def _history(task, root):
     if not task["files"] or task["status"] != "generated":
         return versions
     entry = {k: task[k] for k in ("version", "updated_at", "model", "engine", "skill", "status", "runs", "finalized",
-                                  "files", "hashes", "preview", "checks", "inputs", "content_revision")
+                                  "files", "hashes", "preview", "pdf_sources", "edited_report",
+                                  "checks", "inputs", "content_revision")
              if k in task}
     if workspace.files_changed(root, task):
         try:
@@ -415,7 +417,8 @@ class HomeworkWorkflow:
                 prior.get("content_revision") != task.get("content_revision") or _input_hashes(prior) != _input_hashes(task)):
             raise ValueError("历史版本与当前要求不匹配，请重新生成。")
         a = self._refresh(task)
-        recovered = dict(task, runs=[], finalized=False)
+        recovered = dict(task, runs=[], finalized=False, pdf_sources={}, edited_report=None)
+        recovered.pop("before_conflict", None)
         recovered.update(prior)
         recovered["inputs"] = task["inputs"]  # Identical originals may have been re-fetched beside an edit.
         _verified_files(self.root / a.id, recovered)
@@ -694,7 +697,7 @@ class HomeworkWorkflow:
             if old.get("files"):
                 # Retain the previous delivery for local inspection even after closing.
                 task.update({k: old[k] for k in ("files", "hashes", "preview", "model", "history", "runs",
-                                                 "finalized", "engine", "checks") if k in old})
+                                                 "finalized", "engine", "checks", "pdf_sources") if k in old})
             self._store(task, "blocked", a.restriction())
         elif errors and self._has_progress(old):
             old["last_error"] = "部分附件下载失败，保留上一版，请重新同步。"
@@ -818,9 +821,18 @@ class HomeworkWorkflow:
             if profile["image"] != homework_lab.lab_capabilities(
                     image=self.state.get("lab_image"))["image"]:
                 raise ValueError("实验镜像已变化，请重新生成。")
-        job.start(reuse=reuse, options=options)
+        # Resolve after routing. Queued work starts with the current preferences.
+        # Do not mix an interrupted draft and new instructions on a silent resume.
+        writing = homework_skill_library.selection(self.root, profile["engine"])
+        signature = homework_jobs.digest([writing.prompt, writing.items])
+        # Older started jobs always used the bundled guide with no personal prompt.
+        saved = job.row.get("writing")
+        if not reuse and job.row["attempt"] and (
+                saved != signature if saved else writing != homework_skill.defaults()):
+            raise ValueError("总提示词或适用的 Skill 已变化，请重新生成或复用已验证的实验结果。")
+        job.start(reuse=reuse, options=options, writing=signature)
         try:
-            self._generate(a, courses, job, profile, feedback, force, transcribed, indices)
+            self._generate(a, courses, job, profile, feedback, force, transcribed, indices, writing)
             current = self.state["tasks"][a.id]
             failed = current.get("last_error") or current.get("sync_error") or current["status"] != "generated"
             if failed:
@@ -836,7 +848,7 @@ class HomeworkWorkflow:
             job.update(status="failed", message=message(exc))
             raise
 
-    def _generate(self, a, courses, job, profile, feedback, force, transcribed, indices):
+    def _generate(self, a, courses, job, profile, feedback, force, transcribed, indices, writing):
         engine = profile["engine"]
         folder = self.root / a.id
         if force:
@@ -934,7 +946,7 @@ class HomeworkWorkflow:
             self._check_cancel()
             args = dict(title=a.title, course=a.course, description=a.description, context=context,
                         materials=materials, output=output, feedback=feedback, template_sources=attachments)
-            task["skill"] = f"{homework_skill.NAME}@{homework_skill.VERSION}"
+            task["skill"] = writing.label()
             if engine not in homework_engines.ENGINES:
                 raise ValueError("生成引擎无效。")
             task["model"] = profile["label"]
@@ -962,12 +974,15 @@ class HomeworkWorkflow:
             if original["status"] == "ready":
                 _save(self.index, dict(self.state, generating=dict(id=a.id, version=original["version"],
                                                                  model=task["model"])))
-            with homework_usage.track(self.root, a.id):
+            with homework_usage.track(self.root, a.id), homework_skill.use(writing):
                 result = generate(**args)
             self._check_cancel()
             if not result["files"] and original.get("files"):
                 raise ValueError("未获得新的交付文件。" + " ".join(result["checks"])[:300])
             task["preview"] = result["preview"]
+            task.pop("edited_report", None)
+            task.pop("before_conflict", None)
+            task["pdf_sources"] = result.get("pdf_sources", {})
             task["runs"] = result.get("runs", [])
             task["checks"].extend(result["checks"])
             task["files"] = [str(p.relative_to(folder)) for p in result["files"]]

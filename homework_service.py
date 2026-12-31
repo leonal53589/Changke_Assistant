@@ -1,19 +1,26 @@
 """Desktop background jobs. Automatic runs can sync and generate, never submit."""
 import threading
 import sys
+import secrets
+from contextlib import contextmanager
 from copy import deepcopy
+from filelock import Timeout
 
 import homework_ai
+import homework_annotations as annotations
 import homework_antigravity
 import homework_codex
 import homework_deepseek
 import homework_engines
 import homework_evidence
 import homework_gemini
+import homework_jobs
 import homework_models
 import homework_lab
 import homework_environment
 import homework_preferences as preferences
+import homework_skill_library as library
+import homework_skill_sources as sources
 import homework_usage
 import homework_workspace as workspace
 from config import DEFAULT_DOWNLOAD_DIR
@@ -56,6 +63,8 @@ class HomeworkService:
         self._antigravity = homework_antigravity.detect()
         self._test_result = ""
         self._file_cache = {}
+        self._proposals = {}
+        self._skill_previews = {}
         self._lab_report = None
         self._lab_busy = False
         self.workflow.desktop_settings = self._settings
@@ -119,6 +128,8 @@ class HomeworkService:
     def close(self):
         with self._lock:
             self._closed.set()
+            self._proposals.clear()
+            self._skill_previews.clear()
             self.workflow.deepseek_key = ""
             self.workflow.gemini_key = ""
             if self._can_cancel:
@@ -149,6 +160,7 @@ class HomeworkService:
             settings["lab"].update(diagnostics=self._lab_report, checking=self._lab_busy, linux=sys.platform == "linux")
             tasks = sorted(data["tasks"].values(), key=lambda t: t["due_at"] or "9999")
             for task in tasks:
+                task.pop("pdf_sources", None)
                 task.setdefault("course_id", int(task["id"].split("-")[0]))
                 task.setdefault("last_error", "")
                 task.setdefault("ai_override", None)
@@ -177,6 +189,126 @@ class HomeworkService:
                         can_cancel=self._can_cancel and not stopping, testing=self._testing, running_id=task_id,
                         queue_index=index, queue_total=total, **settings,
                         progress="正在停止生成…" if stopping else self._status)
+
+    def _skill_ready(self):
+        if self._closed.is_set():
+            raise library.Stale()
+        if self._busy:
+            raise ValueError("请在工作台空闲时修改提示词。")
+
+    def skills(self):
+        # Keep prompts out of the background status poll and all public task records.
+        with self._lock:
+            self._skill_ready()
+            return library.read(self.workflow.root)
+
+    def skill_preview(self, revision, kind, value, choose):
+        if self.skills()["revision"] != revision:
+            raise library.Stale()
+        # Network and native dialogs must not hold the account or generation lock.
+        if kind == "github":
+            item = sources.github(value)
+        elif kind in ("file", "folder") and value == "":
+            path = choose(kind == "folder")
+            if path is None:
+                return dict(success=False, cancelled=True)
+            item = sources.local(path, folder=kind == "folder")
+        else:
+            raise ValueError("请选择支持的导入方式。")
+        with self._lock:
+            self._skill_ready()
+            library.read(self.workflow.root, revision)
+            token = secrets.token_hex(24)
+            if len(self._skill_previews) >= 8:
+                self._skill_previews.pop(next(iter(self._skill_previews)))
+            self._skill_previews[token] = (revision, item["source"])
+            return dict(success=True, token=token, **item)
+
+    def skill_change(self, revision, action, payload):
+        if not isinstance(payload, dict) or not isinstance(revision, str):
+            raise ValueError("提示词设置无效。")
+        with self._lock:
+            self._skill_ready()
+            source = "手写"
+            if action == "add":
+                payload = dict(payload)
+                token = payload.pop("token", "")
+                if token != "":
+                    preview = self._skill_previews.get(token) if isinstance(token, str) else None
+                    if not preview or preview[0] != revision:
+                        raise library.Stale()
+                    source = preview[1]
+            homework_jobs.regular(self.workflow.root / ".workflow.lock")
+            try:
+                with self.workflow.lock:
+                    result = library.change(self.workflow.root, revision, action, payload, source=source)
+            except Timeout:
+                raise ValueError("其他窗口正在处理待办，请稍后再试。") from None
+            self._skill_previews.clear()
+            return result
+
+    def annotation_document(self, task_id, version, index, member):
+        state = self.workflow.read()
+        task = annotations.current(state, task_id, version)
+        delivery = annotations.Delivery(self.workflow.root, task)
+        report = delivery.select(index, member)
+        profile = preferences.effective(task, self._settings(state))
+        workspace.current_task(self.workflow, task_id, version)
+        return dict(success=True, documents=delivery.items, name=report.name, text=report.text,
+                    index=report.index, member=report.member, digest=report.signature(task, profile),
+                    model=profile["label"], ready=profile["ready"], error=profile["error"])
+
+    @contextmanager
+    def _annotation(self, task_id, version, *, generating):
+        # pywebview already dispatches RPCs on worker threads. Keep the result
+        # with this caller, not in the shared status poll or the generation queue.
+        with self._lock:
+            if self._closed.is_set() or self._busy:
+                raise ValueError("请在工作台空闲时处理批注。")
+            self._busy = True
+            self._can_cancel = generating
+            self.workflow.cancel.clear()
+            self._worker = threading.current_thread()
+            self._status = "正在按批注修改报告" if generating else "正在另存报告"
+            self._current = task_id, 1, 1
+        try:
+            homework_jobs.regular(self.workflow.root / ".workflow.lock")
+            with self.workflow.lock:
+                self.workflow.state = self.workflow.read()
+                task = annotations.current(self.workflow.state, task_id, version)
+                yield task
+        except Timeout:
+            raise ValueError("其他窗口正在处理待办，请稍后再试。") from None
+        except homework_codex.Cancelled:
+            raise ValueError("已停止批注修改，原报告未改变。") from None
+        finally:
+            with self._lock:
+                self._busy = self._can_cancel = False
+                self._current = ("", 0, 0)
+                self._status = ""
+                self._worker = None
+
+    def suggest(self, task_id, version, payload):
+        with self._annotation(task_id, version, generating=True) as task:
+            profile = preferences.effective(task, self._settings(self.workflow.state))
+            result = annotations.suggest(self.workflow, task, payload, profile)
+            token = secrets.token_hex(24)
+            with self._lock:
+                self.workflow._check_cancel()
+                if len(self._proposals) >= 8:
+                    del self._proposals[next(iter(self._proposals))]
+                self._proposals[token] = result
+            return dict(success=True, token=token, edits=result.public())
+
+    def accept_annotations(self, task_id, version, token, ids):
+        with self._annotation(task_id, version, generating=False) as task:
+            proposal = self._proposals.get(token) if isinstance(token, str) else None
+            if proposal is None:
+                return dict(success=False, expired=True, error="本次建议已失效，请重新发送批注。")
+            new_version = annotations.accept(self.workflow, task, proposal, ids)
+            with self._lock:
+                self._proposals = {k: p for k, p in self._proposals.items() if p.task_id != task_id}
+            return dict(success=True, version=new_version)
 
     def action(self, action, task_id="", version="", feedback=""):
         if not isinstance(action, str) or action not in _ACTIONS:

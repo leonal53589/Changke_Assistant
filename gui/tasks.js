@@ -56,8 +56,11 @@ const homework = (() => {
   const courseColor = new Map();
   const read = () => ({board, selected, disabled:!loaded || sending || board.busy,
     locked:!loaded || sending || board.accept_queue === false});
+  const annotations = reportAnnotations({read, text, refresh, showSection});
+  const skills = skillManager({read, text, engines});
   const workspace = studentWorkspace({
-    read, text, icon, formatDate, action, taskAI, engines, selectOptions, effortLabel, showSection, jobFor, jobLabel, apiEfforts
+    read, text, icon, formatDate, action, taskAI, engines, selectOptions, effortLabel, showSection, jobFor, jobLabel, apiEfforts,
+    annotations
   });
   const flow = taskFlow({read, text, action, locate, showSection, jobFor, jobLabel, formatDate, promptJob:workspace.promptJob});
 
@@ -478,6 +481,8 @@ const homework = (() => {
 
   function renderControls() {
     const disabled = !loaded || sending || board.busy;
+    annotations.update();
+    skills.update();
     renderEngine(disabled);
     workspace.policies(disabled);
     renderRun();
@@ -819,6 +824,8 @@ const homework = (() => {
     filter = "active";
     actionError = "";
     overview.reset();
+    annotations.reset();
+    skills.reset();
     workspace.reset();
     workspace.policies(true);
     flow.reset();

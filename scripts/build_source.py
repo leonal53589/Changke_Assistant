@@ -13,6 +13,10 @@ from release import DESKTOP, ROOT, SOURCE, SOURCE_PREFIX, checksums, regular, st
 
 # Only synthetic UI fixtures reviewed for distribution. Replace a digest after review.
 SCREENSHOTS = {
+    "docs/images/skills.png": "826358dc85d7ee187815cb578078f75d0215a0f6d1ccfe1f9fd21a24537722e4",
+    "docs/images/skill-install.png": "3b9eac233cfaef8267da016f93e1946a05f81492f2e44b0b7394de3c1b0646ae",
+    "docs/images/annotations.png": "9f111ae5b42cdd2a0491863dda248e2c4100bdb142d925f990c5994318dd46cd",
+    "docs/images/annotation-review.png": "2fce9f8c094d871d73161df01b75c2775f0f5a8a1cf8e9019378e30f7fcb0b76",
     "docs/images/board.png": "20aa109dd2161b4afeba71d67fd216934a15b4385ac18c2d38d1bcf2d2036cb7",
     "docs/images/deepseek.png": "7079260de2af80304c2513f501b1dbfd1da48d08b6e46aae724252e4c4898f73",
     "docs/images/download.png": "670c8b316b9d27b15cc730491fffba4084154ddb75b955ed918a5442989c551e",
@@ -43,6 +47,8 @@ FILES = (
     "main.py", "runner.py", "tronclass_client.py",
     "homework_verify.py", "homework_usage.py", "homework_local_lab.py", "homework_environment.py",
     "homework_antigravity.py", "homework_classification.py",
+    "homework_annotations.py", "homework_revision_doc.py",
+    "homework_skill_library.py", "homework_skill_sources.py",
     "homework_ai.py", "homework_codex.py", "homework_codex_files.py", "homework_deepseek.py",
     "homework_engines.py", "homework_gemini.py", "homework_lab.py", "homework_lms.py",
     "homework_inputs.py", "homework_jobs.py", "homework_steps.py", "homework_vision.py",
@@ -61,6 +67,9 @@ FILES = (
     "tests/test_antigravity.py", "tests/test_environment.py", "tests/test_codex_replay.py",
     "tests/test_inputs.py", "tests/test_vision.py",
     "tests/test_workspace.py", "tests/test_student_flow.py",
+    "tests/test_annotations.py", "tests/test_revision_doc.py", "tests/test_annotation_engines.py",
+    "tests/test_annotation_ui.py",
+    "tests/test_skills.py", "tests/test_skill_sources.py", "tests/test_skills_ui.py",
 )
 
 # Defense in depth for accidental pastes into otherwise public files.

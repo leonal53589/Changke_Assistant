@@ -240,7 +240,7 @@ def collect(work: Path, output: Path, manifest: dict, template_info: object) -> 
     if len(manifest["files"]) > 32:
         raise ValueError("交付文件数量超过 32。")
 
-    files, preview, images, image_issues = {}, {}, {}, []
+    files, preview, images, image_issues, pdf_sources = {}, {}, {}, [], {}
     names = set()
     remaining = 32 * _MIB
     # Validate and re-encode images once, even if the report precedes them.
@@ -275,6 +275,8 @@ def collect(work: Path, output: Path, manifest: dict, template_info: object) -> 
             raise ValueError("交付结果为空或总计超过 32 MiB。")
         remaining -= len(body)
         files[name] = body
+        if ext == ".pdf" and kind == "report":
+            pdf_sources[sha256(body).hexdigest()] = text
         if len(text) > 16000:
             text = text[:16000] + "\n… 请打开交付文件查看全文。"
         preview[name] = f"【{name}】\n{text}"
@@ -301,5 +303,5 @@ def collect(work: Path, output: Path, manifest: dict, template_info: object) -> 
         with path.open("xb") as f:
             f.write(body)
         paths.append(path)
-    return {"files": paths, "preview": summary, "checks": checks, "runs": runs,
+    return {"files": paths, "preview": summary, "checks": checks, "runs": runs, "pdf_sources": pdf_sources,
             "complete": bool(files) and not image_issues and manifest["complete"] is True}

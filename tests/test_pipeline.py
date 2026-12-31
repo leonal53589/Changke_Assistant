@@ -115,6 +115,23 @@ class Pipeline(unittest.TestCase):
         self.run_lab.assert_called_once()
         self.lms.submissions.assert_not_called()
 
+    def test_prompt_change_blocks_mixed_resume_but_allows_verified_experiment_rewrite(self):
+        service = self.service()
+        settings = service.skill_change(service.skills()["revision"], "prompt", {"prompt": "第一份偏好"})
+        self.api.side_effect = [json.dumps({"python": "print(5)"}), RuntimeError("offline"), report()]
+        self.act("generate")
+        self.assertIn("第一份偏好", self.api.call_args_list[0].kwargs["system"])
+        self.assertTrue(self.job()["can_reuse"])
+        service.skill_change(settings["revision"], "prompt", {"prompt": "第二份偏好"})
+        with self.assertRaisesRegex(ValueError, "总提示词"):
+            self.act("resume")
+        self.assertEqual(self.api.call_count, 2)
+        self.act("reuse")
+        self.assertIn("第二份偏好", self.api.call_args.kwargs["system"])
+        self.assertNotIn("第一份偏好", self.api.call_args.kwargs["system"])
+        self.assertEqual(self.job()["status"], "done")
+        self.run_lab.assert_called_once()
+
     def test_no_reuse_after_evidence_tampering_or_different_recipient(self):
         self.api.side_effect = [json.dumps({"python": "print(5)"}), report()]
         self.act("generate")
@@ -236,6 +253,8 @@ class Pipeline(unittest.TestCase):
             self.assertTrue(self.job()["can_reuse"])
             self.act("reuse")
             self.assertEqual(invoke.call_count, 3)
+            for call in invoke.call_args_list:
+                self.assertIn("高分实验报告撰写与排版", call.args[2])
             self.assertEqual([Path(n).name for n in self.task()["files"]], ["main.py", "report.docx"])
             self.assertEqual([r["verified"] for r in self.job()["runs"]], [False, True])
             self.api.assert_not_called()
