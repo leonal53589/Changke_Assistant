@@ -32,8 +32,12 @@ class Skills(unittest.TestCase):
         self.lms.todos.return_value = [self.task]
         self.lms.detail.return_value = self.task
         self.lms.courseware.return_value = []
-        for p in (patch.dict(os.environ, {"CHANGKE_AI_BASE_URL": "http://localhost:8888/v1",
-                                         "CHANGKE_AI_MODEL": "local", "CHANGKE_AI_KEY": "fake"}, clear=True),
+        # Node and Chromium on Windows need SystemRoot and the normal runtime paths.
+        # Retain the browser environment while isolating all model and app settings.
+        env = {k: v for k, v in os.environ.items() if not k.startswith(
+            ("CHANGKE_", "OPENAI_", "CODEX_", "GEMINI_", "DEEPSEEK_", "ANTIGRAVITY_", "GOOGLE_"))}
+        env.update(CHANGKE_AI_BASE_URL="http://localhost:8888/v1", CHANGKE_AI_MODEL="local", CHANGKE_AI_KEY="fake")
+        for p in (patch.dict(os.environ, env, clear=True),
                   patch("homework_service.HomeworkLMS", return_value=self.lms),
                   patch("homework_service.HomeworkService._detect", return_value=(True, "", [], "")),
                   patch("homework_gemini.detect", return_value=(True, "")),

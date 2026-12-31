@@ -110,9 +110,16 @@ class LocalSkill(unittest.TestCase):
     def test_invalid_zip_paths_duplicates_and_limits(self):
         link = ZipInfo("references/link.txt")
         link.external_attr = (stat.S_IFLNK | 0o777) << 16
-        for member in ["../x", "/absolute", "C:/drive", "x\\y", "a//b", "skill.MD", link, "references/token.txt"]:
+        # Windows normalizes backslashes on write. Set the wire name after ZipInfo
+        # construction so the reader actually encounters the malformed separator.
+        backslash = ZipInfo("x/y")
+        backslash.filename = "x\\y"
+        for member in ["../x", "/absolute", "C:/drive", backslash, "a//b", "skill.MD", link, "references/token.txt"]:
+            data = package([("SKILL.md", SKILL), (member, "evil")])
+            if member is backslash:
+                self.assertEqual(data.count(b"x\\y"), 2)  # local header and central directory
+            self.archive.write_bytes(data)
             with self.subTest(member=member), self.assertRaises(ValueError):
-                self.archive.write_bytes(package([("SKILL.md", SKILL), (member, "evil")]))
                 sources.local(self.archive)
         self.archive.write_bytes(package([("SKILL.md", SKILL)]))
         for limit in ["_MAX_EXPANDED", "_MAX_FILE", "_MAX_ARCHIVE", "_MAX_ENTRIES"]:
